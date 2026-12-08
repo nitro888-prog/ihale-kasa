@@ -4,6 +4,7 @@ import {
   doc,
   DocumentReference,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   orderBy,
@@ -15,7 +16,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, firebaseTargetInfo, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   addDaysToDateStr,
   assembleChunksToBlob,
@@ -94,12 +95,14 @@ function clampString(val: string, max: number): string {
 
 export function buildMemberIds(
   workspaceOwnerId: string,
-  extraMemberIds?: string[]
+  extraMemberIds?: string[],
+  actorUid?: string
 ): string[] {
   const set = new Set<string>();
   const validIdRegex = /^[a-zA-Z0-9_-]+$/;
   if (workspaceOwnerId && validIdRegex.test(workspaceOwnerId)) set.add(workspaceOwnerId);
-  if (auth.currentUser?.uid && validIdRegex.test(auth.currentUser.uid)) set.add(auth.currentUser.uid);
+  const effectiveActorUid = actorUid ?? auth.currentUser?.uid;
+  if (effectiveActorUid && validIdRegex.test(effectiveActorUid)) set.add(effectiveActorUid);
   if (extraMemberIds) {
     for (const id of extraMemberIds) {
       if (id && typeof id === 'string' && validIdRegex.test(id)) set.add(id);
@@ -122,8 +125,12 @@ function ownerOrMemberFilter(_currentUid: string, workspaceOwnerId: string) {
 
 function resolveActor(actor?: ActorIdentity): ActorIdentity {
   const uid = auth.currentUser?.uid || actor?.uid || '';
+  const authEmail =
+    auth.currentUser?.email ||
+    auth.currentUser?.providerData?.find((p) => Boolean(p?.email))?.email ||
+    '';
   const email = clampString(
-    (auth.currentUser?.email || actor?.email || '').toLowerCase(),
+    (authEmail || actor?.email || '').toLowerCase(),
     SCHEMA_LIMITS.EMAIL_MAX
   );
   const displayName = clampString(
@@ -2497,7 +2504,32 @@ function buildProjectManagerSummaryName(managers: ProjectManagerEntry[]): string
   );
 }
 
-function normalizeProjectManagers(
+const VALID_CURRENCIES: ReadonlySet<string> = new Set(['TRY', 'USD', 'EUR']);
+const VALID_PROJECT_STATUSES: ReadonlySet<string> = new Set([
+  'planlama',
+  'aktif',
+  'askida',
+  'tamamlandi',
+  'iptal',
+]);
+
+function normalizeCurrencyCode(val?: string): CurrencyCode {
+  const upper = clampString(val || '', 3).toUpperCase();
+  return VALID_CURRENCIES.has(upper) ? (upper as CurrencyCode) : 'TRY';
+}
+
+function normalizeProjectStatus(val?: string): ProjectStatus {
+  const clean = clampString(val || '', 32);
+  return VALID_PROJECT_STATUSES.has(clean) ? (clean as ProjectStatus) : 'aktif';
+}
+
+function normalizeOptionalDocId(val?: string): string {
+  const clean = clampString(val || '', 128);
+  if (!clean) return '';
+  return /^[a-zA-Z0-9_-]+$/.test(clean) ? clean : '';
+}
+
+export function normalizeProjectManagers(
   managers: ProjectManagerEntry[],
   fallback?: { uid: string; email: string; displayName: string }
 ): {
@@ -2507,11 +2539,12 @@ function normalizeProjectManagers(
   managerUids: string[];
   managers: ProjectManagerEntry[];
 } {
+  const validIdRegex = /^[a-zA-Z0-9_-]+$/;
   const seen = new Set<string>();
   const list: ProjectManagerEntry[] = [];
   for (const m of managers) {
     const uid = clampString(m?.uid || '', 128);
-    if (!uid || seen.has(uid)) continue;
+    if (!uid || !validIdRegex.test(uid) || seen.has(uid)) continue;
     seen.add(uid);
     const email = clampString((m?.email || '').toLowerCase(), SCHEMA_LIMITS.EMAIL_MAX);
     const displayName =
@@ -2522,14 +2555,16 @@ function normalizeProjectManagers(
   }
   if (list.length === 0 && fallback?.uid) {
     const uid = clampString(fallback.uid, 128);
-    const email = clampString((fallback.email || '').toLowerCase(), SCHEMA_LIMITS.EMAIL_MAX);
-    const displayName =
-      clampString(fallback.displayName || email, SCHEMA_LIMITS.PERSON_MAX) ||
-      'Proje Yöneticisi';
-    list.push({ uid, email, displayName });
+    if (uid && validIdRegex.test(uid)) {
+      const email = clampString((fallback.email || '').toLowerCase(), SCHEMA_LIMITS.EMAIL_MAX);
+      const displayName =
+        clampString(fallback.displayName || email, SCHEMA_LIMITS.PERSON_MAX) ||
+        'Proje Yöneticisi';
+      list.push({ uid, email, displayName });
+    }
   }
   if (list.length === 0) {
-    throw new Error('En az bir proje yöneticisi seçilmelidir.');
+    throw new Error('En az bir geçerli proje yöneticisi seçilmelidir.');
   }
   const primary = list[0];
   return {
@@ -2552,6 +2587,72 @@ function normalizeOptionalDateStr(val?: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
 }
 
+export interface BuildCreateProjectPayloadParams {
+  workspaceOwnerId: string;
+  currentUid: string;
+  input: ProjectInput;
+  memberIds?: string[];
+  actor: ActorIdentity;
+}
+
+export function buildCreateProjectPayload(params: BuildCreateProjectPayloadParams) {
+  const validIdRegex = /^[a-zA-Z0-9_-]+$/;
+  const currentUid = clampString(params.currentUid, 128);
+  if (!currentUid || !validIdRegex.test(currentUid)) {
+    throw new Error('Proje oluşturmak için geçerli aktif oturum UID gereklidir.');
+  }
+  const effectiveOwnerId = clampString(params.workspaceOwnerId || currentUid, 128);
+  if (!validIdRegex.test(effectiveOwnerId)) {
+    throw new Error('Geçersiz çalışma alanı sahip kimliği (ownerId).');
+  }
+
+  const managerFields = normalizeProjectManagers(params.input.managers || [], {
+    uid: params.input.managerUid,
+    email: params.input.managerEmail,
+    displayName: params.input.managerName,
+  });
+  const numericAmount = Number(params.input.contractAmount);
+  const createdByEmail = clampString(
+    (params.actor.email || '').toLowerCase(),
+    SCHEMA_LIMITS.EMAIL_MAX
+  );
+  const createdByName = clampString(
+    params.actor.displayName || createdByEmail || 'Kullanıcı',
+    100
+  );
+
+  return {
+    ownerId: effectiveOwnerId,
+    projectCode:
+      clampString(params.input.projectCode, SCHEMA_LIMITS.PROJECT_CODE_MAX) ||
+      `PRJ-${new Date().getFullYear()}`,
+    tenderId: normalizeOptionalDocId(params.input.tenderId),
+    tenderTrackingCode: clampString(
+      params.input.tenderTrackingCode,
+      SCHEMA_LIMITS.TRACKING_CODE_MAX
+    ),
+    quoteId: normalizeOptionalDocId(params.input.quoteId),
+    quoteNumber: clampString(params.input.quoteNumber || '', SCHEMA_LIMITS.QUOTE_NUMBER_MAX),
+    title: clampString(params.input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Proje',
+    authority: clampString(params.input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'Kurum',
+    contractAmount: Number.isFinite(numericAmount) ? Math.max(0, numericAmount) : 0,
+    currency: normalizeCurrencyCode(params.input.currency),
+    startDate: normalizeRequiredDateStr(params.input.startDate),
+    endDate: normalizeOptionalDateStr(params.input.endDate),
+    status: normalizeProjectStatus(params.input.status),
+    ...managerFields,
+    notes: clampString(params.input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    memberIds: buildMemberIds(
+      effectiveOwnerId,
+      [...(params.memberIds || []), ...managerFields.managerUids],
+      currentUid
+    ),
+    createdBy: currentUid,
+    createdByEmail,
+    createdByName,
+  };
+}
+
 export async function createProject(
   workspaceOwnerId: string,
   input: ProjectInput,
@@ -2565,46 +2666,19 @@ export async function createProject(
   if (!currentUser.emailVerified) {
     throw new Error('Proje oluşturmak için doğrulanmış e-posta adresi gereklidir.');
   }
-  const effectiveOwnerId = clampString(workspaceOwnerId || currentUser.uid, 128);
-  if (!/^[a-zA-Z0-9_-]+$/.test(effectiveOwnerId)) {
-    throw new Error('Geçersiz çalışma alanı sahip kimliği (ownerId).');
-  }
 
   const projectId = makeSafeId('prj');
   const path = `projects/${projectId}`;
-  const managerFields = normalizeProjectManagers(input.managers || [], {
-    uid: input.managerUid,
-    email: input.managerEmail,
-    displayName: input.managerName,
+  const resolvedActor = resolveActor(actor);
+  const basePayload = buildCreateProjectPayload({
+    workspaceOwnerId,
+    currentUid: currentUser.uid,
+    input,
+    memberIds,
+    actor: resolvedActor,
   });
-  const numericAmount = Number(input.contractAmount);
-  const creatorFields = buildCreatorFields(actor);
   const payload = {
-    ownerId: effectiveOwnerId,
-    projectCode:
-      clampString(input.projectCode, SCHEMA_LIMITS.PROJECT_CODE_MAX) ||
-      `PRJ-${new Date().getFullYear()}`,
-    tenderId: clampString(input.tenderId, 128),
-    tenderTrackingCode: clampString(
-      input.tenderTrackingCode,
-      SCHEMA_LIMITS.TRACKING_CODE_MAX
-    ),
-    quoteId: clampString(input.quoteId || '', 128),
-    quoteNumber: clampString(input.quoteNumber || '', SCHEMA_LIMITS.QUOTE_NUMBER_MAX),
-    title: clampString(input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Proje',
-    authority: clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'Kurum',
-    contractAmount: Number.isFinite(numericAmount) ? Math.max(0, numericAmount) : 0,
-    currency: input.currency,
-    startDate: normalizeRequiredDateStr(input.startDate),
-    endDate: normalizeOptionalDateStr(input.endDate),
-    status: input.status,
-    ...managerFields,
-    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
-    memberIds: buildMemberIds(effectiveOwnerId, [
-      ...(memberIds || []),
-      ...managerFields.managerUids,
-    ]),
-    ...creatorFields,
+    ...basePayload,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -2613,22 +2687,432 @@ export async function createProject(
     await setDoc(doc(db, 'projects', projectId), payload);
     return projectId;
   } catch (error) {
-    console.error('[createProject] Firestore create başarısız:', {
+    const firestoreErrorCode =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const authEmailLower = (
+      currentUser.email ||
+      currentUser.providerData?.find((p) => Boolean(p?.email))?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    let tokenHasEmailClaim: boolean | null = null;
+    let tokenEmailVerifiedClaim: boolean | null = null;
+    let tokenEmailMatchesBootstrap: boolean | null = null;
+    let tokenEmailMatchesCreatedBy: boolean | null = null;
+    let tokenInspectError: string | null = null;
+    try {
+      const tokenResult = await currentUser.getIdTokenResult();
+      const claimEmail =
+        typeof tokenResult.claims.email === 'string'
+          ? tokenResult.claims.email.trim().toLowerCase()
+          : '';
+      tokenHasEmailClaim = Boolean(claimEmail);
+      tokenEmailVerifiedClaim = tokenResult.claims.email_verified === true;
+      tokenEmailMatchesBootstrap = claimEmail === BOOTSTRAP_ADMIN_EMAIL;
+      tokenEmailMatchesCreatedBy =
+        Boolean(claimEmail) && claimEmail === basePayload.createdByEmail.toLowerCase();
+    } catch (tokenErr) {
+      tokenInspectError =
+        tokenErr instanceof Error ? tokenErr.message : String(tokenErr);
+    }
+
+    let tenderServerExists: boolean | null = null;
+    let tenderServerHasOwnerId: boolean | null = null;
+    let tenderServerOwnerMatchesAuth: boolean | null = null;
+    let tenderServerMemberIdsIsArray: boolean | null = null;
+    let tenderServerAuthInMemberIds: boolean | null = null;
+    let tenderServerReadError: string | null = null;
+    if (payload.tenderId) {
+      try {
+        const tenderSnap = await getDocFromServer(doc(db, 'tenders', payload.tenderId));
+        tenderServerExists = tenderSnap.exists();
+        if (tenderSnap.exists()) {
+          const tData = tenderSnap.data() as Record<string, unknown>;
+          tenderServerHasOwnerId = typeof tData.ownerId === 'string' && tData.ownerId.length > 0;
+          tenderServerOwnerMatchesAuth = tData.ownerId === currentUser.uid;
+          tenderServerMemberIdsIsArray = Array.isArray(tData.memberIds);
+          tenderServerAuthInMemberIds =
+            Array.isArray(tData.memberIds) && tData.memberIds.includes(currentUser.uid);
+        }
+      } catch (tErr) {
+        tenderServerReadError = tErr instanceof Error ? tErr.message : String(tErr);
+      }
+    }
+
+    let userDocServerExists: boolean | null = null;
+    let userDocRole: string | null = null;
+    let userDocStatus: string | null = null;
+    let userDocWorkspaceMatchesOwner: boolean | null = null;
+    let userDocCanViewProjects: boolean | null = null;
+    let userDocReadError: string | null = null;
+    try {
+      const userSnap = await getDocFromServer(doc(db, 'users', currentUser.uid));
+      userDocServerExists = userSnap.exists();
+      if (userSnap.exists()) {
+        const uData = userSnap.data() as Record<string, unknown>;
+        userDocRole = typeof uData.role === 'string' ? uData.role : null;
+        userDocStatus = typeof uData.status === 'string' ? uData.status : null;
+        userDocWorkspaceMatchesOwner = uData.workspaceOwnerId === basePayload.ownerId;
+        const perms =
+          uData.permissions && typeof uData.permissions === 'object'
+            ? (uData.permissions as Record<string, unknown>)
+            : null;
+        userDocCanViewProjects = Boolean(perms && perms.canViewProjects === true);
+      }
+    } catch (uErr) {
+      userDocReadError = uErr instanceof Error ? uErr.message : String(uErr);
+    }
+
+    let adminDocServerExists: boolean | null = null;
+    let adminDocReadError: string | null = null;
+    try {
+      const adminSnap = await getDocFromServer(doc(db, 'admins', currentUser.uid));
+      adminDocServerExists = adminSnap.exists();
+    } catch (aErr) {
+      adminDocReadError = aErr instanceof Error ? aErr.message : String(aErr);
+    }
+
+    const createDiagnostics = {
       path,
-      ownerId: effectiveOwnerId,
-      tenderId: payload.tenderId,
-      quoteId: payload.quoteId,
-      managerUid: payload.managerUid,
-      managerUids: payload.managerUids,
-      createdBy: creatorFields.createdBy,
-      createdByEmail: creatorFields.createdByEmail,
-      authUid: currentUser.uid,
-      tokenEmail: currentUser.email,
+      errorCode: firestoreErrorCode || 'unknown',
+      firebaseProjectId: firebaseTargetInfo.projectId,
+      firestoreDatabaseId: firebaseTargetInfo.firestoreDatabaseId,
+      // Owner ve Creator eşleşmeleri (hassas e-posta/token değerleri hariç)
+      ownerMatchesAuthUid: basePayload.ownerId === currentUser.uid,
+      createdByMatchesAuth: basePayload.createdBy === currentUser.uid,
+      createdByEmailPresent: basePayload.createdByEmail.length > 0,
+      createdByEmailLengthValid: basePayload.createdByEmail.length <= SCHEMA_LIMITS.EMAIL_MAX,
+      emailMatchesAuth:
+        Boolean(authEmailLower) && basePayload.createdByEmail === authEmailLower,
+      createdByNameValid: basePayload.createdByName.length <= 100,
+      // E-posta ve ID Token claim doğrulaması
       emailVerified: currentUser.emailVerified,
+      isBootstrapEmail: authEmailLower === BOOTSTRAP_ADMIN_EMAIL,
+      tokenHasEmailClaim,
+      tokenEmailVerifiedClaim,
+      tokenEmailMatchesBootstrap,
+      tokenEmailMatchesCreatedBy,
+      tokenInspectError,
+      // Sunucu doküman doğrulamaları
+      userDocServerExists,
+      userDocRole,
+      userDocStatus,
+      userDocWorkspaceMatchesOwner,
+      userDocCanViewProjects,
+      userDocReadError,
+      adminDocServerExists,
+      adminDocReadError,
+      // Yönetici yetkisi (çoklu yönetici destekli)
+      managerCount: payload.managerUids.length,
+      managerUidInList: payload.managerUids.includes(payload.managerUid),
+      authUidInManagerUids: payload.managerUids.includes(currentUser.uid),
+      managerEmailValid: payload.managerEmail.length <= 120,
+      managerNameValid: payload.managerName.length >= 1 && payload.managerName.length <= 100,
+      managersValid:
+        payload.managers.length >= 1 &&
+        payload.managers.length <= 20 &&
+        /^[a-zA-Z0-9_-]+$/.test(payload.managers[0].uid) &&
+        payload.managers[0].email.length <= 120 &&
+        payload.managers[0].displayName.length >= 1 &&
+        payload.managers[0].displayName.length <= 100,
+      allManagersValid: payload.managers.every(
+        (m) =>
+          /^[a-zA-Z0-9_-]+$/.test(m.uid) &&
+          m.email.length <= 120 &&
+          m.displayName.length >= 1 &&
+          m.displayName.length <= 100
+      ),
+      memberCount: payload.memberIds.length,
+      authUidInMemberIds: payload.memberIds.includes(currentUser.uid),
+      ownerInMemberIds: payload.memberIds.includes(basePayload.ownerId),
+      memberIdsValid:
+        payload.memberIds.length <= 50 &&
+        payload.memberIds.every(
+          (id) => typeof id === 'string' && id.length >= 1 && id.length <= 128
+        ),
+      // İhale / Teklif erişimi
+      tenderId: payload.tenderId,
+      tenderIdPresent: Boolean(payload.tenderId),
+      tenderAccessBypassedBlank: payload.tenderId === '',
+      tenderServerExists,
+      tenderServerHasOwnerId,
+      tenderServerOwnerMatchesAuth,
+      tenderServerMemberIdsIsArray,
+      tenderServerAuthInMemberIds,
+      tenderServerReadError,
+      quoteId: payload.quoteId,
+      quoteIdPresent: Boolean(payload.quoteId),
+      quoteIdValid:
+        payload.quoteId === '' ||
+        (payload.quoteId.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(payload.quoteId)),
+      // Şema kontrolleri
+      projectCodeValid: payload.projectCode.length >= 1 && payload.projectCode.length <= 32,
+      tenderTrackingCodeValid: payload.tenderTrackingCode.length <= 32,
+      quoteNumberValid: payload.quoteNumber.length <= 40,
+      titleValid: payload.title.length >= 1 && payload.title.length <= 200,
+      authorityValid: payload.authority.length >= 1 && payload.authority.length <= 160,
+      contractAmountValid: typeof payload.contractAmount === 'number' && payload.contractAmount >= 0,
+      currency: payload.currency,
+      currencyValid: VALID_CURRENCIES.has(payload.currency),
+      status: payload.status,
+      statusValid: VALID_PROJECT_STATUSES.has(payload.status),
+      notesValid: payload.notes.length <= 2000,
+      // Tarih kontrolleri
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      startDateFormatOk: /^\d{4}-\d{2}-\d{2}$/.test(payload.startDate),
+      endDateFormatOk: payload.endDate === '' || /^\d{4}-\d{2}-\d{2}$/.test(payload.endDate),
       errorMessage: error instanceof Error ? error.message : String(error),
-    });
-    handleFirestoreError(error, OperationType.CREATE, path);
+    };
+    console.error('[createProject] Firestore create başarısız:', createDiagnostics);
+    handleFirestoreError(error, OperationType.CREATE, path, createDiagnostics);
   }
+}
+
+export function buildUpdateProjectPayload(
+  input: Omit<
+    ProjectInput,
+    'managerUid' | 'managerEmail' | 'managerName' | 'managerUids' | 'managers'
+  > & {
+    managers?: ProjectManagerEntry[];
+  },
+  options?: {
+    workspaceOwnerId?: string;
+    currentUid?: string;
+    preservedMemberIds?: string[];
+    managerUids?: string[];
+    includeManagers?: boolean;
+  }
+) {
+  const numericAmount = Number(input.contractAmount);
+  const basePayload: Record<string, unknown> = {
+    projectCode:
+      clampString(input.projectCode, SCHEMA_LIMITS.PROJECT_CODE_MAX) ||
+      `PRJ-${new Date().getFullYear()}`,
+    tenderId: normalizeOptionalDocId(input.tenderId),
+    tenderTrackingCode: clampString(
+      input.tenderTrackingCode,
+      SCHEMA_LIMITS.TRACKING_CODE_MAX
+    ),
+    quoteId: normalizeOptionalDocId(input.quoteId),
+    quoteNumber: clampString(input.quoteNumber || '', SCHEMA_LIMITS.QUOTE_NUMBER_MAX),
+    title: clampString(input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Proje',
+    authority: clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'Kurum',
+    contractAmount: Number.isFinite(numericAmount) ? Math.max(0, numericAmount) : 0,
+    currency: normalizeCurrencyCode(input.currency),
+    startDate: normalizeRequiredDateStr(input.startDate),
+    endDate: normalizeOptionalDateStr(input.endDate),
+    status: normalizeProjectStatus(input.status),
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+  };
+
+  let effectiveManagerUids = options?.managerUids || [];
+  if (options?.includeManagers && Array.isArray(input.managers) && input.managers.length > 0) {
+    const managerFields = normalizeProjectManagers(input.managers);
+    Object.assign(basePayload, managerFields);
+    effectiveManagerUids = managerFields.managerUids;
+  }
+
+  if (options?.preservedMemberIds && options.preservedMemberIds.length > 0) {
+    basePayload.memberIds = buildMemberIds(
+      options.workspaceOwnerId || '',
+      [...effectiveManagerUids, ...(options.preservedMemberIds || [])],
+      options.currentUid
+    );
+  }
+
+  return basePayload;
+}
+
+const PROJECT_REQUIRED_RULE_KEYS = [
+  'ownerId',
+  'projectCode',
+  'tenderId',
+  'tenderTrackingCode',
+  'title',
+  'authority',
+  'contractAmount',
+  'currency',
+  'startDate',
+  'endDate',
+  'status',
+  'managerUid',
+  'managerEmail',
+  'managerName',
+  'notes',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+const PROJECT_ALLOWED_RULE_KEYS = new Set<string>([
+  ...PROJECT_REQUIRED_RULE_KEYS,
+  'quoteId',
+  'quoteNumber',
+  'managerUids',
+  'managers',
+  'memberIds',
+  'createdBy',
+  'createdByEmail',
+  'createdByName',
+]);
+
+function inspectProjectDocSchemaParity(
+  existingDoc: Record<string, unknown> | null,
+  patchFields: Record<string, unknown>
+) {
+  if (!existingDoc) {
+    return null;
+  }
+  const merged: Record<string, unknown> = {
+    ...existingDoc,
+    ...patchFields,
+  };
+  const keys = Object.keys(merged);
+  const missingRequiredKeys = PROJECT_REQUIRED_RULE_KEYS.filter(
+    (k) => !(k in merged)
+  );
+  const unexpectedKeys = keys.filter((k) => !PROJECT_ALLOWED_RULE_KEYS.has(k));
+  const validIdRe = /^[a-zA-Z0-9_-]+$/;
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const isTs = (v: unknown) =>
+    Boolean(
+      v &&
+        typeof v === 'object' &&
+        'toMillis' in v &&
+        typeof (v as { toMillis?: unknown }).toMillis === 'function'
+    );
+
+  return {
+    missingRequiredKeys,
+    unexpectedKeys,
+    ownerIdValid:
+      typeof merged.ownerId === 'string' &&
+      merged.ownerId.length >= 1 &&
+      merged.ownerId.length <= 128 &&
+      validIdRe.test(merged.ownerId),
+    projectCodeValid:
+      typeof merged.projectCode === 'string' &&
+      merged.projectCode.length >= 1 &&
+      merged.projectCode.length <= 32,
+    tenderIdValid:
+      typeof merged.tenderId === 'string' &&
+      merged.tenderId.length <= 128 &&
+      (merged.tenderId === '' || validIdRe.test(merged.tenderId)),
+    tenderTrackingCodeValid:
+      typeof merged.tenderTrackingCode === 'string' &&
+      merged.tenderTrackingCode.length <= 32,
+    quoteIdValid:
+      !('quoteId' in merged) ||
+      (typeof merged.quoteId === 'string' &&
+        merged.quoteId.length <= 128 &&
+        (merged.quoteId === '' || validIdRe.test(merged.quoteId))),
+    quoteNumberValid:
+      !('quoteNumber' in merged) ||
+      (typeof merged.quoteNumber === 'string' && merged.quoteNumber.length <= 40),
+    titleValid:
+      typeof merged.title === 'string' &&
+      merged.title.length >= 1 &&
+      merged.title.length <= 200,
+    authorityValid:
+      typeof merged.authority === 'string' &&
+      merged.authority.length >= 1 &&
+      merged.authority.length <= 160,
+    contractAmountValid:
+      typeof merged.contractAmount === 'number' && merged.contractAmount >= 0,
+    currencyValid:
+      typeof merged.currency === 'string' && VALID_CURRENCIES.has(merged.currency),
+    startDateValid:
+      typeof merged.startDate === 'string' &&
+      merged.startDate.length === 10 &&
+      dateRe.test(merged.startDate),
+    endDateValid:
+      typeof merged.endDate === 'string' &&
+      merged.endDate.length <= 10 &&
+      (merged.endDate === '' || dateRe.test(merged.endDate)),
+    statusValid:
+      typeof merged.status === 'string' &&
+      merged.status.length <= 32 &&
+      VALID_PROJECT_STATUSES.has(merged.status),
+    managerUidValid:
+      typeof merged.managerUid === 'string' &&
+      merged.managerUid.length >= 1 &&
+      merged.managerUid.length <= 128 &&
+      validIdRe.test(merged.managerUid),
+    managerEmailValid:
+      typeof merged.managerEmail === 'string' && merged.managerEmail.length <= 120,
+    managerNameValid:
+      typeof merged.managerName === 'string' &&
+      merged.managerName.length >= 1 &&
+      merged.managerName.length <= 100,
+    managerUidsValid:
+      !('managerUids' in merged) ||
+      (Array.isArray(merged.managerUids) &&
+        merged.managerUids.length >= 1 &&
+        merged.managerUids.length <= 20 &&
+        merged.managerUids.every(
+          (id) =>
+            typeof id === 'string' &&
+            id.length >= 1 &&
+            id.length <= 128 &&
+            validIdRe.test(id)
+        )),
+    managersValid:
+      !('managers' in merged) ||
+      (Array.isArray(merged.managers) &&
+        merged.managers.length >= 1 &&
+        merged.managers.length <= 20 &&
+        merged.managers.every((entry) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+          const m = entry as Record<string, unknown>;
+          const mKeys = Object.keys(m);
+          return (
+            mKeys.length === 3 &&
+            'uid' in m &&
+            'email' in m &&
+            'displayName' in m &&
+            typeof m.uid === 'string' &&
+            m.uid.length >= 1 &&
+            m.uid.length <= 128 &&
+            validIdRe.test(m.uid) &&
+            typeof m.email === 'string' &&
+            m.email.length <= 120 &&
+            typeof m.displayName === 'string' &&
+            m.displayName.length >= 1 &&
+            m.displayName.length <= 100
+          );
+        })),
+    managerUidInList:
+      !('managerUids' in merged) ||
+      (Array.isArray(merged.managerUids) &&
+        typeof merged.managerUid === 'string' &&
+        merged.managerUids.includes(merged.managerUid)),
+    notesValid: typeof merged.notes === 'string' && merged.notes.length <= 2000,
+    memberIdsValid:
+      !('memberIds' in merged) ||
+      (Array.isArray(merged.memberIds) &&
+        merged.memberIds.length <= 50 &&
+        merged.memberIds.every(
+          (id) => typeof id === 'string' && id.length >= 1 && id.length <= 128
+        )),
+    createdByValid:
+      !('createdBy' in merged) ||
+      (typeof merged.createdBy === 'string' &&
+        merged.createdBy.length <= 128 &&
+        (merged.createdBy === '' || validIdRe.test(merged.createdBy))),
+    createdByEmailValid:
+      !('createdByEmail' in merged) ||
+      (typeof merged.createdByEmail === 'string' &&
+        merged.createdByEmail.length <= 120),
+    createdByNameValid:
+      !('createdByName' in merged) ||
+      (typeof merged.createdByName === 'string' && merged.createdByName.length <= 100),
+    existingCreatedAtIsTimestamp: isTs(existingDoc.createdAt),
+    patchKeys: Object.keys(patchFields),
+  };
 }
 
 export async function updateProject(
@@ -2636,37 +3120,84 @@ export async function updateProject(
   input: Omit<
     ProjectInput,
     'managerUid' | 'managerEmail' | 'managerName' | 'managerUids' | 'managers'
-  >
+  > & {
+    managers?: ProjectManagerEntry[];
+  },
+  options?: {
+    workspaceOwnerId?: string;
+    preservedMemberIds?: string[];
+    managerUids?: string[];
+    includeManagers?: boolean;
+  }
 ): Promise<void> {
   const path = `projects/${projectId}`;
-  const numericAmount = Number(input.contractAmount);
+  const basePatch = buildUpdateProjectPayload(input, {
+    ...options,
+    currentUid: auth.currentUser?.uid,
+  });
   const payload = {
-    projectCode:
-      clampString(input.projectCode, SCHEMA_LIMITS.PROJECT_CODE_MAX) ||
-      `PRJ-${new Date().getFullYear()}`,
-    tenderId: clampString(input.tenderId, 128),
-    tenderTrackingCode: clampString(
-      input.tenderTrackingCode,
-      SCHEMA_LIMITS.TRACKING_CODE_MAX
-    ),
-    quoteId: clampString(input.quoteId || '', 128),
-    quoteNumber: clampString(input.quoteNumber || '', SCHEMA_LIMITS.QUOTE_NUMBER_MAX),
-    title: clampString(input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Proje',
-    authority: clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'Kurum',
-    contractAmount: Number.isFinite(numericAmount) ? Math.max(0, numericAmount) : 0,
-    currency: input.currency,
-    startDate: normalizeRequiredDateStr(input.startDate),
-    endDate: normalizeOptionalDateStr(input.endDate),
-    status: input.status,
-    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    ...basePatch,
     updatedAt: serverTimestamp(),
   };
 
   try {
     await updateDoc(doc(db, 'projects', projectId), payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    let schemaParity: ReturnType<typeof inspectProjectDocSchemaParity> = null;
+    try {
+      const projectSnap = await getDocFromServer(doc(db, 'projects', projectId));
+      const pData = projectSnap.exists()
+        ? (projectSnap.data() as Record<string, unknown>)
+        : null;
+      schemaParity = inspectProjectDocSchemaParity(pData, basePatch);
+    } catch {
+      // Ignore secondary diagnostic read failure
+    }
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      path,
+      schemaParity
+        ? {
+            firebaseProjectId: firebaseTargetInfo.projectId,
+            firestoreDatabaseId: firebaseTargetInfo.firestoreDatabaseId,
+            includeManagers: Boolean(options?.includeManagers),
+            schemaParity,
+          }
+        : undefined
+    );
   }
+}
+
+export function buildReassignProjectManagersPayload(
+  managers: ProjectManagerEntry[],
+  memberIds?: string[],
+  currentUid?: string
+) {
+  const managerFields = normalizeProjectManagers(managers);
+  const updatePayload: Record<string, unknown> = {
+    ...managerFields,
+  };
+  if (Array.isArray(memberIds) && memberIds.length > 0) {
+    const cleanMemberIds = Array.from(
+      new Set(
+        [
+          ...managerFields.managerUids,
+          ...(currentUid ? [currentUid] : []),
+          ...memberIds,
+        ]
+          .map((id) => clampString(id, 128))
+          .filter((id) => /^[a-zA-Z0-9_-]+$/.test(id))
+      )
+    ).slice(0, 50);
+    if (cleanMemberIds.length > 0) {
+      updatePayload.memberIds = cleanMemberIds;
+    }
+  }
+  return {
+    managerFields,
+    updatePayload,
+  };
 }
 
 export async function reassignProjectManagers(
@@ -2681,38 +3212,95 @@ export async function reassignProjectManagers(
   if (!currentUser.emailVerified) {
     throw new Error('Yönetici atama işlemi için doğrulanmış e-posta hesabı gereklidir.');
   }
-  const path = `projects/${projectId}`;
-  const managerFields = normalizeProjectManagers(managers);
-  const updatePayload: Record<string, unknown> = {
-    ...managerFields,
-    updatedAt: serverTimestamp(),
-  };
-  if (Array.isArray(memberIds) && memberIds.length > 0) {
-    const cleanMemberIds = Array.from(
-      new Set(
-        [...memberIds, ...managerFields.managerUids]
-          .map((id) => clampString(id, 128))
-          .filter((id) => /^[a-zA-Z0-9_-]+$/.test(id))
-      )
-    ).slice(0, 50);
-    if (cleanMemberIds.length > 0) {
-      updatePayload.memberIds = cleanMemberIds;
-    }
+  const cleanProjectId = clampString(projectId, 128);
+  if (!cleanProjectId || !/^[a-zA-Z0-9_-]+$/.test(cleanProjectId)) {
+    throw new Error('Geçersiz proje kimliği.');
   }
+  const path = `projects/${cleanProjectId}`;
+  const { managerFields, updatePayload } = buildReassignProjectManagersPayload(
+    managers,
+    memberIds,
+    currentUser.uid
+  );
   try {
-    await updateDoc(doc(db, 'projects', projectId), updatePayload);
+    await updateDoc(doc(db, 'projects', cleanProjectId), {
+      ...updatePayload,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    console.error('[reassignProjectManagers] Firestore update başarısız:', {
+    const firestoreErrorCode =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    let tokenEmailVerifiedClaim: boolean | null = null;
+    let tokenEmailMatchesBootstrap: boolean | null = null;
+    try {
+      const tokenResult = await currentUser.getIdTokenResult();
+      const claimEmail =
+        typeof tokenResult.claims.email === 'string'
+          ? tokenResult.claims.email.trim().toLowerCase()
+          : '';
+      tokenEmailVerifiedClaim = tokenResult.claims.email_verified === true;
+      tokenEmailMatchesBootstrap = claimEmail === BOOTSTRAP_ADMIN_EMAIL;
+    } catch {
+      // Ignore token diagnostics error
+    }
+    let userDocRole: string | null = null;
+    let userDocStatus: string | null = null;
+    let userDocWorkspaceMatchesProjectOwner: boolean | null = null;
+    let projectOwnerMatchesAuth: boolean | null = null;
+    let projectServerExists: boolean | null = null;
+    let schemaParity: ReturnType<typeof inspectProjectDocSchemaParity> = null;
+    try {
+      const [userSnap, projectSnap] = await Promise.all([
+        getDocFromServer(doc(db, 'users', currentUser.uid)),
+        getDocFromServer(doc(db, 'projects', cleanProjectId)),
+      ]);
+      const uData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+      const pData = projectSnap.exists() ? (projectSnap.data() as Record<string, unknown>) : null;
+      userDocRole = uData && typeof uData.role === 'string' ? uData.role : null;
+      userDocStatus = uData && typeof uData.status === 'string' ? uData.status : null;
+      projectServerExists = projectSnap.exists();
+      if (pData && typeof pData.ownerId === 'string') {
+        projectOwnerMatchesAuth = pData.ownerId === currentUser.uid;
+        userDocWorkspaceMatchesProjectOwner = Boolean(
+          uData && uData.workspaceOwnerId === pData.ownerId
+        );
+      }
+      schemaParity = inspectProjectDocSchemaParity(pData, updatePayload);
+    } catch {
+      // Ignore server doc diagnostics error
+    }
+    const reassignDiagnostics = {
       path,
-      actorUid: currentUser.uid,
-      actorEmail: currentUser.email,
+      errorCode: firestoreErrorCode || 'unknown',
+      firebaseProjectId: firebaseTargetInfo.projectId,
+      firestoreDatabaseId: firebaseTargetInfo.firestoreDatabaseId,
       emailVerified: currentUser.emailVerified,
-      managerUids: managerFields.managerUids,
+      tokenEmailVerifiedClaim,
+      tokenEmailMatchesBootstrap,
+      userDocRole,
+      userDocStatus,
+      projectServerExists,
+      projectOwnerMatchesAuth,
+      userDocWorkspaceMatchesProjectOwner,
+      managerCount: managerFields.managerUids.length,
+      managerUidInList: managerFields.managerUids.includes(managerFields.managerUid),
+      allManagersValid: managerFields.managers.every(
+        (m) =>
+          /^[a-zA-Z0-9_-]+$/.test(m.uid) &&
+          m.email.length <= 120 &&
+          m.displayName.length >= 1 &&
+          m.displayName.length <= 100
+      ),
       memberIdsCount: Array.isArray(updatePayload.memberIds)
         ? updatePayload.memberIds.length
         : 0,
-    });
-    handleFirestoreError(error, OperationType.UPDATE, path);
+      schemaParity,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
+    console.error('[reassignProjectManagers] Firestore update başarısız:', reassignDiagnostics);
+    handleFirestoreError(error, OperationType.UPDATE, path, reassignDiagnostics);
   }
 }
 

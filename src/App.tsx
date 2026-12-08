@@ -93,6 +93,7 @@ import {
   CompanyProfile,
   CompanyVaultDocument,
   FULL_PERMISSIONS,
+  getProjectManagers,
   hasAccountingAccess,
   hasPricingAccess,
   hasProjectsAccess,
@@ -1630,11 +1631,27 @@ export default function App() {
     options?: { grantProjectViewToManagers?: UserAuthorization[] }
   ) => {
     if (!canViewProjects) return;
+    const isCurrentAdmin = userAuth?.role === 'admin';
     if (editingProject) {
       if (!isProjectManager(editingProject, user.uid)) {
         throw new Error('Bu projeyi yalnızca atanmış proje yöneticisi düzenleyebilir.');
       }
-      await updateProject(editingProject.id, data);
+      const existingManagerUids = getProjectManagers(editingProject).map((m) => m.uid);
+      const nextManagerUids = isCurrentAdmin
+        ? data.managerUids || existingManagerUids
+        : existingManagerUids;
+      await updateProject(editingProject.id, data, {
+        workspaceOwnerId,
+        preservedMemberIds: Array.from(
+          new Set([
+            ...nextManagerUids,
+            ...(editingProject.memberIds || []),
+            ...activeMemberIds,
+          ])
+        ),
+        managerUids: nextManagerUids,
+        includeManagers: isCurrentAdmin,
+      });
       if (data.quoteId && editingProject.quoteId !== data.quoteId) {
         await linkProjectToSalesQuote(
           data.quoteId,
@@ -1642,6 +1659,32 @@ export default function App() {
           data.projectCode,
           getTodayDateStr()
         );
+      }
+      if (
+        options?.grantProjectViewToManagers &&
+        options.grantProjectViewToManagers.length > 0 &&
+        isCurrentAdmin
+      ) {
+        const adminUids = getActiveAdminUids();
+        for (const target of options.grantProjectViewToManagers) {
+          if (hasProjectsAccess(target.permissions, target.role)) continue;
+          await updateUserAuthorization(
+            user.uid,
+            workspaceOwnerId,
+            target,
+            {
+              displayName: target.displayName,
+              department: target.department,
+              role: target.role,
+              status: target.status,
+              permissions: {
+                ...target.permissions,
+                canViewProjects: true,
+              },
+            },
+            adminUids
+          );
+        }
       }
     } else {
       const createdId = await createProject(
@@ -1708,9 +1751,11 @@ export default function App() {
     }
     const mergedMembers = Array.from(
       new Set([
+        ...nextManagers.map((m) => m.uid),
+        project.ownerId,
+        workspaceOwnerId,
         ...activeMemberIds,
         ...(project.memberIds || []),
-        ...nextManagers.map((m) => m.uid),
       ].filter(Boolean))
     );
     await reassignProjectManagers(

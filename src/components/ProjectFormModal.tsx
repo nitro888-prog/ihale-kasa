@@ -208,6 +208,65 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
     setNotes('');
   }, [open, editingProject, defaultTenderId, defaultQuoteId, currentUid]);
 
+  const uniqueSelectedManagerUids = Array.from(
+    new Set(selectedManagerUids.filter(Boolean))
+  );
+
+  const selectedManagerUsers = uniqueSelectedManagerUids
+    .map((uid) => activeUsers.find((u) => u.uid === uid))
+    .filter((u): u is UserAuthorization => Boolean(u));
+
+  const managersMissingProjectScreenPerm = isAdmin
+    ? selectedManagerUsers.filter(
+        (u) => u.role !== 'admin' && !hasProjectsAccess(u.permissions, u.role)
+      )
+    : [];
+
+  const existingProjectManagers = useMemo(
+    () => (editingProject ? getProjectManagers(editingProject) : []),
+    [editingProject]
+  );
+
+  const chosenManagersResolved: ProjectManagerEntry[] = useMemo(() => {
+    if (editingProject && !isAdmin) {
+      return existingProjectManagers;
+    }
+    if (isAdmin) {
+      return uniqueSelectedManagerUids
+        .map((uid) => {
+          const active = activeUsers.find((u) => u.uid === uid);
+          if (active) {
+            return {
+              uid: active.uid,
+              email: active.email,
+              displayName: active.displayName || active.email,
+            };
+          }
+          const existing = existingProjectManagers.find((m) => m.uid === uid);
+          return existing || null;
+        })
+        .filter((m): m is ProjectManagerEntry => Boolean(m));
+    }
+    return currentUid
+      ? [
+          {
+            uid: currentUid,
+            email: currentEmail,
+            displayName: currentDisplayName || currentEmail,
+          },
+        ]
+      : [];
+  }, [
+    editingProject,
+    isAdmin,
+    existingProjectManagers,
+    uniqueSelectedManagerUids,
+    activeUsers,
+    currentUid,
+    currentEmail,
+    currentDisplayName,
+  ]);
+
   if (!open) return null;
 
   const handleSelectTender = (selectedId: string) => {
@@ -238,27 +297,18 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
     }
   };
 
-  const selectedManagerUsers = selectedManagerUids
-    .map((uid) => activeUsers.find((u) => u.uid === uid))
-    .filter((u): u is UserAuthorization => Boolean(u));
-
-  const managersMissingProjectScreenPerm = isAdmin
-    ? selectedManagerUsers.filter(
-        (u) => u.role !== 'admin' && !hasProjectsAccess(u.permissions, u.role)
-      )
-    : [];
-
   const toggleManagerSelection = (uid: string) => {
     setError(null);
     setSelectedManagerUids((prev) => {
-      if (prev.includes(uid)) {
-        return prev.filter((id) => id !== uid);
+      const uniquePrev = Array.from(new Set(prev.filter(Boolean)));
+      if (uniquePrev.includes(uid)) {
+        return uniquePrev.filter((id) => id !== uid);
       }
-      if (prev.length >= 20) {
+      if (uniquePrev.length >= 20) {
         setError('Bir projeye en fazla 20 yönetici atanabilir.');
-        return prev;
+        return uniquePrev;
       }
-      return [...prev, uid];
+      return [...uniquePrev, uid];
     });
   };
 
@@ -277,21 +327,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
       return;
     }
 
-    const chosenManagers: ProjectManagerEntry[] = editingProject
-      ? getProjectManagers(editingProject)
-      : isAdmin
-      ? selectedManagerUsers.map((u) => ({
-          uid: u.uid,
-          email: u.email,
-          displayName: u.displayName || u.email,
-        }))
-      : [
-          {
-            uid: currentUid,
-            email: currentEmail,
-            displayName: currentDisplayName || currentEmail,
-          },
-        ];
+    const chosenManagers = chosenManagersResolved;
 
     if (chosenManagers.length === 0 || !chosenManagers[0].uid) {
       setError('Lütfen en az bir Proje Yöneticisi seçin.');
@@ -326,7 +362,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
         },
         {
           grantProjectViewToManagers:
-            !editingProject &&
+            isAdmin &&
             grantAccessIfMissing &&
             managersMissingProjectScreenPerm.length > 0
               ? managersMissingProjectScreenPerm
@@ -340,6 +376,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
         error?: string;
         operationType?: string;
         path?: string | null;
+        diagnostics?: Record<string, unknown>;
       } | null = null;
       try {
         if (rawMsg.startsWith('{')) {
@@ -348,15 +385,22 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
       } catch {
         parsedInfo = null;
       }
+      const createProjectDiagnostics = parsedInfo?.diagnostics || null;
       console.error('[ProjectFormModal] Proje kaydetme hatası:', {
         isEdit: Boolean(editingProject),
-        currentUid,
+        isAdmin,
         tenderId: linkedTender?.id || '',
         quoteId: linkedQuote?.id || '',
-        selectedManagerUids,
-        details: parsedInfo || rawMsg,
+        selectedManagerCount: uniqueSelectedManagerUids.length,
+        operationType: parsedInfo?.operationType || (editingProject ? 'update' : 'create'),
+        path: parsedInfo?.path || null,
+        errorMessage: parsedInfo?.error || (rawMsg.startsWith('{') ? 'Firestore error' : rawMsg),
+        createProjectDiagnostics,
       });
-      const underlyingMsg = parsedInfo?.error || rawMsg;
+      if (createProjectDiagnostics) {
+        console.error('[ProjectFormModal][createProject] Tanılama Nesnesi:', createProjectDiagnostics);
+      }
+      const underlyingMsg = parsedInfo?.error || (rawMsg.startsWith('{') ? 'Proje kaydedilemedi.' : rawMsg);
       if (
         underlyingMsg.includes('Missing or insufficient permissions') ||
         underlyingMsg.includes('permission-denied')
@@ -620,23 +664,16 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                 <label className="block text-xs font-semibold text-[#0B2239]">
                   Yetkili Proje Yöneticileri *
                 </label>
-                {!editingProject && isAdmin && (
+                {isAdmin && (
                   <span className="text-[11px] font-mono text-[#4E5D6C]">
-                    {selectedManagerUids.length} yönetici seçili
+                    {uniqueSelectedManagerUids.length} yönetici seçili
                   </span>
                 )}
               </div>
-              {editingProject ? (
-                <div className="min-h-[44px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] flex items-center gap-2">
-                  <UserCheck className="w-4 h-4 text-[#0066B3] shrink-0" />
-                  <span className="font-medium">
-                    {formatProjectManagerNames(editingProject)}
-                  </span>
-                </div>
-              ) : isAdmin ? (
+              {isAdmin ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-2.5 bg-[#F3F6FA]/60 border border-[#DCE3EC] rounded-lg">
                   {activeUsers.map((u) => {
-                    const checked = selectedManagerUids.includes(u.uid);
+                    const checked = uniqueSelectedManagerUids.includes(u.uid);
                     const hasView = hasProjectsAccess(u.permissions, u.role);
                     return (
                       <label
@@ -665,6 +702,13 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                     );
                   })}
                 </div>
+              ) : editingProject ? (
+                <div className="min-h-[44px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-[#0066B3] shrink-0" />
+                  <span className="font-medium">
+                    {formatProjectManagerNames(editingProject)}
+                  </span>
+                </div>
               ) : (
                 <div className="min-h-[44px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] flex items-center gap-2">
                   <UserCheck className="w-4 h-4 text-[#007A53] shrink-0" />
@@ -676,7 +720,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
             </div>
           </div>
 
-          {!editingProject && managersMissingProjectScreenPerm.length > 0 && (
+          {isAdmin && managersMissingProjectScreenPerm.length > 0 && (
             <label className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -690,7 +734,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                   Seçilen {managersMissingProjectScreenPerm.length} yöneticide &ldquo;Proje Yönetimi Ekranı&rdquo; görme yetkisi henüz açık değil.
                 </span>
                 <span className="block text-[11px] text-amber-800 mt-0.5">
-                  Bu kutu işaretliyken proje oluşturulduğunda seçili kullanıcılara ({managersMissingProjectScreenPerm.map((u) => u.displayName || u.email).join(', ')}) Proje Yönetimi ekranı yetkisi otomatik tanımlanır.
+                  Bu kutu işaretliyken proje kaydedildiğinde seçili kullanıcılara ({managersMissingProjectScreenPerm.map((u) => u.displayName || u.email).join(', ')}) Proje Yönetimi ekranı yetkisi otomatik tanımlanır.
                 </span>
               </div>
             </label>

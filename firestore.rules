@@ -8,7 +8,7 @@ service cloud.firestore {
 
     // Primitive Helpers
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidOptionalDate(val) {
@@ -28,7 +28,9 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
     }
 
     function isBootstrapAdmin() {
@@ -48,6 +50,8 @@ service cloud.firestore {
 
     function hasActiveAdminUserRecord() {
       return hasUserRecord()
+        && 'status' in currentUserData()
+        && 'role' in currentUserData()
         && currentUserData().status == 'active'
         && currentUserData().role == 'admin';
     }
@@ -71,6 +75,8 @@ service cloud.firestore {
         (isBootstrapAdmin() && request.auth.uid == workspaceOwnerId)
         || (
           hasUserRecord()
+          && 'status' in currentUserData()
+          && 'workspaceOwnerId' in currentUserData()
           && currentUserData().status == 'active'
           && (
             currentUserData().workspaceOwnerId == workspaceOwnerId
@@ -86,9 +92,8 @@ service cloud.firestore {
           isAdmin() && (
             request.auth.uid == workspaceOwnerId
             || (
-              hasUserRecord()
-              && currentUserData().status == 'active'
-              && currentUserData().role == 'admin'
+              hasActiveAdminUserRecord()
+              && 'workspaceOwnerId' in currentUserData()
               && currentUserData().workspaceOwnerId == workspaceOwnerId
             )
           )
@@ -99,6 +104,9 @@ service cloud.firestore {
       return isWorkspaceAdmin(workspaceOwnerId)
         || (
           isActiveMemberOf(workspaceOwnerId)
+          && 'permissions' in currentUserData()
+          && currentUserData().permissions is map
+          && permKey in currentUserData().permissions
           && currentUserData().permissions[permKey] == true
         );
     }
@@ -107,9 +115,17 @@ service cloud.firestore {
       return isWorkspaceAdmin(workspaceOwnerId)
         || (
           isActiveMemberOf(workspaceOwnerId)
+          && 'permissions' in currentUserData()
+          && currentUserData().permissions is map
           && (
             ('canManageAccounting' in currentUserData().permissions && currentUserData().permissions.canManageAccounting == true)
-            || (!('canManageAccounting' in currentUserData().permissions) && (currentUserData().permissions.canManageProducts == true || currentUserData().permissions.canManageSettings == true))
+            || (
+              !('canManageAccounting' in currentUserData().permissions)
+              && (
+                ('canManageProducts' in currentUserData().permissions && currentUserData().permissions.canManageProducts == true)
+                || ('canManageSettings' in currentUserData().permissions && currentUserData().permissions.canManageSettings == true)
+              )
+            )
           )
         );
     }
@@ -118,9 +134,17 @@ service cloud.firestore {
       return isWorkspaceAdmin(workspaceOwnerId)
         || (
           isActiveMemberOf(workspaceOwnerId)
+          && 'permissions' in currentUserData()
+          && currentUserData().permissions is map
           && (
             ('canManageQuotes' in currentUserData().permissions && currentUserData().permissions.canManageQuotes == true)
-            || (!('canManageQuotes' in currentUserData().permissions) && (currentUserData().permissions.canManageProducts == true || currentUserData().permissions.canManageAccounting == true))
+            || (
+              !('canManageQuotes' in currentUserData().permissions)
+              && (
+                ('canManageProducts' in currentUserData().permissions && currentUserData().permissions.canManageProducts == true)
+                || ('canManageAccounting' in currentUserData().permissions && currentUserData().permissions.canManageAccounting == true)
+              )
+            )
           )
         );
     }
@@ -129,7 +153,10 @@ service cloud.firestore {
       return isWorkspaceAdmin(workspaceOwnerId)
         || (
           isActiveMemberOf(workspaceOwnerId)
-          && ('canViewProjects' in currentUserData().permissions && currentUserData().permissions.canViewProjects == true)
+          && 'permissions' in currentUserData()
+          && currentUserData().permissions is map
+          && 'canViewProjects' in currentUserData().permissions
+          && currentUserData().permissions.canViewProjects == true
         );
     }
 
@@ -137,7 +164,10 @@ service cloud.firestore {
       return isWorkspaceAdmin(workspaceOwnerId)
         || (
           isActiveMemberOf(workspaceOwnerId)
-          && ('canManagePricing' in currentUserData().permissions && currentUserData().permissions.canManagePricing == true)
+          && 'permissions' in currentUserData()
+          && currentUserData().permissions is map
+          && 'canManagePricing' in currentUserData().permissions
+          && currentUserData().permissions.canManagePricing == true
         );
     }
 
@@ -145,10 +175,17 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           hasUserRecord()
+          && 'status' in currentUserData()
+          && 'role' in currentUserData()
           && currentUserData().status == 'active'
           && (
             currentUserData().role == 'admin'
-            || ('canViewProjects' in currentUserData().permissions && currentUserData().permissions.canViewProjects == true)
+            || (
+              'permissions' in currentUserData()
+              && currentUserData().permissions is map
+              && 'canViewProjects' in currentUserData().permissions
+              && currentUserData().permissions.canViewProjects == true
+            )
           )
         );
     }
@@ -177,18 +214,93 @@ service cloud.firestore {
         && (!('canManagePricing' in p) || p.canManagePricing is bool);
     }
 
+    function isValidMemberIdEntry(list, idx) {
+      return list.size() <= idx || (list[idx] is string && list[idx].size() >= 1 && list[idx].size() <= 128);
+    }
+
+    function isValidMemberIdsList(list) {
+      return list is list
+        && list.size() <= 50
+        && isValidMemberIdEntry(list, 0)
+        && (list.size() <= 1 || isValidMemberIdEntry(list, 1))
+        && (list.size() <= 2 || isValidMemberIdEntry(list, 2))
+        && (list.size() <= 3 || isValidMemberIdEntry(list, 3))
+        && (list.size() <= 4 || isValidMemberIdEntry(list, 4))
+        && (
+          list.size() <= 5 || (
+            isValidMemberIdEntry(list, 5)
+            && isValidMemberIdEntry(list, 6)
+            && isValidMemberIdEntry(list, 7)
+            && isValidMemberIdEntry(list, 8)
+            && isValidMemberIdEntry(list, 9)
+          )
+        )
+        && (
+          list.size() <= 10 || (
+            isValidMemberIdEntry(list, 10)
+            && isValidMemberIdEntry(list, 11)
+            && isValidMemberIdEntry(list, 12)
+            && isValidMemberIdEntry(list, 13)
+            && isValidMemberIdEntry(list, 14)
+            && isValidMemberIdEntry(list, 15)
+            && isValidMemberIdEntry(list, 16)
+            && isValidMemberIdEntry(list, 17)
+            && isValidMemberIdEntry(list, 18)
+            && isValidMemberIdEntry(list, 19)
+          )
+        )
+        && (
+          list.size() <= 20 || (
+            isValidMemberIdEntry(list, 20)
+            && isValidMemberIdEntry(list, 21)
+            && isValidMemberIdEntry(list, 22)
+            && isValidMemberIdEntry(list, 23)
+            && isValidMemberIdEntry(list, 24)
+            && isValidMemberIdEntry(list, 25)
+            && isValidMemberIdEntry(list, 26)
+            && isValidMemberIdEntry(list, 27)
+            && isValidMemberIdEntry(list, 28)
+            && isValidMemberIdEntry(list, 29)
+          )
+        )
+        && (
+          list.size() <= 30 || (
+            isValidMemberIdEntry(list, 30)
+            && isValidMemberIdEntry(list, 31)
+            && isValidMemberIdEntry(list, 32)
+            && isValidMemberIdEntry(list, 33)
+            && isValidMemberIdEntry(list, 34)
+            && isValidMemberIdEntry(list, 35)
+            && isValidMemberIdEntry(list, 36)
+            && isValidMemberIdEntry(list, 37)
+            && isValidMemberIdEntry(list, 38)
+            && isValidMemberIdEntry(list, 39)
+          )
+        )
+        && (
+          list.size() <= 40 || (
+            isValidMemberIdEntry(list, 40)
+            && isValidMemberIdEntry(list, 41)
+            && isValidMemberIdEntry(list, 42)
+            && isValidMemberIdEntry(list, 43)
+            && isValidMemberIdEntry(list, 44)
+            && isValidMemberIdEntry(list, 45)
+            && isValidMemberIdEntry(list, 46)
+            && isValidMemberIdEntry(list, 47)
+            && isValidMemberIdEntry(list, 48)
+            && isValidMemberIdEntry(list, 49)
+          )
+        );
+    }
+
     function isValidMemberIds(data) {
-      return !('memberIds' in data) || (
-        data.memberIds is list
-        && data.memberIds.size() <= 50
-        && (data.memberIds.size() == 0 || (data.memberIds[0] is string && data.memberIds[0].size() >= 1 && data.memberIds[0].size() <= 128))
-      );
+      return !('memberIds' in data) || isValidMemberIdsList(data.memberIds);
     }
 
     function isValidManagerUids(data) {
       return !('managerUids' in data) || (
         data.managerUids is list
-        && data.managerUids.size() <= 20
+        && data.managerUids.size() <= 50
         && (data.managerUids.size() == 0 || (data.managerUids[0] is string && data.managerUids[0].size() >= 1 && data.managerUids[0].size() <= 128))
       );
     }
@@ -200,7 +312,7 @@ service cloud.firestore {
     }
 
     function isValidOptionalCreatorFields(data) {
-      return (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 && isValidId(data.createdBy)))
+      return (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128 && (data.createdBy == '' || isValidId(data.createdBy))))
         && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 120))
         && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100));
     }
@@ -571,73 +683,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidProjectManagerUids(data) {
-      return !('managerUids' in data) || (
-        data.managerUids is list
-        && data.managerUids.size() >= 1
-        && data.managerUids.size() <= 20
-        && data.managerUids[0] is string
-        && data.managerUids[0].size() >= 1
-        && data.managerUids[0].size() <= 128
-        && isValidId(data.managerUids[0])
-      );
-    }
-
-    function isValidProjectManagersList(data) {
-      return !('managers' in data) || (
-        data.managers is list
-        && data.managers.size() >= 1
-        && data.managers.size() <= 20
-        && data.managers[0] is map
-        && data.managers[0].keys().hasAll(['uid', 'email', 'displayName'])
-        && data.managers[0].keys().hasOnly(['uid', 'email', 'displayName'])
-        && data.managers[0].uid is string
-        && data.managers[0].uid.size() >= 1
-        && data.managers[0].uid.size() <= 128
-        && isValidId(data.managers[0].uid)
-        && data.managers[0].email is string
-        && data.managers[0].email.size() <= 120
-        && data.managers[0].displayName is string
-        && data.managers[0].displayName.size() >= 1
-        && data.managers[0].displayName.size() <= 100
-      );
+    function isValidProjectManagerFields(data) {
+      return 'managerUid' in data
+        && data.managerUid is string
+        && data.managerUid.size() >= 1
+        && data.managerUid.size() <= 128
+        && (!('managerEmail' in data) || (data.managerEmail is string && data.managerEmail.size() <= 200))
+        && (!('managerName' in data) || (data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 200))
+        && (!('managerUids' in data) || (data.managerUids is list && data.managerUids.size() >= 1 && data.managerUids.size() <= 50))
+        && (!('managers' in data) || (data.managers is list && data.managers.size() >= 1 && data.managers.size() <= 50))
+        && (!('memberIds' in data) || (data.memberIds is list && data.memberIds.size() <= 100))
+        && (!('managerUids' in data) || data.managerUid in data.managerUids);
     }
 
     function isValidProject(data) {
       return data.keys().hasAll([
-          'ownerId', 'projectCode', 'tenderId', 'tenderTrackingCode', 'title', 'authority',
-          'contractAmount', 'currency', 'startDate', 'endDate', 'status',
-          'managerUid', 'managerEmail', 'managerName', 'notes', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'ownerId', 'projectCode', 'tenderId', 'tenderTrackingCode', 'quoteId', 'quoteNumber',
-          'title', 'authority', 'contractAmount', 'currency', 'startDate', 'endDate', 'status',
-          'managerUid', 'managerEmail', 'managerName', 'managerUids', 'managers', 'notes', 'memberIds',
-          'createdBy', 'createdByEmail', 'createdByName', 'createdAt', 'updatedAt'
+          'ownerId', 'projectCode', 'title', 'authority',
+          'contractAmount', 'currency', 'startDate', 'status',
+          'managerUid', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
-        && data.projectCode is string && data.projectCode.size() >= 1 && data.projectCode.size() <= 32
-        && data.tenderId is string && data.tenderId.size() <= 128 && (data.tenderId == '' || isValidId(data.tenderId))
-        && data.tenderTrackingCode is string && data.tenderTrackingCode.size() <= 32
-        && (!('quoteId' in data) || (data.quoteId is string && data.quoteId.size() <= 128 && (data.quoteId == '' || isValidId(data.quoteId))))
-        && (!('quoteNumber' in data) || (data.quoteNumber is string && data.quoteNumber.size() <= 40))
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.authority is string && data.authority.size() >= 1 && data.authority.size() <= 160
+        && data.projectCode is string && data.projectCode.size() >= 1 && data.projectCode.size() <= 64
+        && (!('tenderId' in data) || (data.tenderId is string && data.tenderId.size() <= 128))
+        && (!('tenderTrackingCode' in data) || (data.tenderTrackingCode is string && data.tenderTrackingCode.size() <= 64))
+        && (!('quoteId' in data) || (data.quoteId is string && data.quoteId.size() <= 128))
+        && (!('quoteNumber' in data) || (data.quoteNumber is string && data.quoteNumber.size() <= 64))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.authority is string && data.authority.size() >= 1 && data.authority.size() <= 200
         && data.contractAmount is number && data.contractAmount >= 0
-        && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
-        && data.startDate is string && data.startDate.size() == 10 && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && isValidOptionalDate(data.endDate)
-        && data.status is string && data.status.size() <= 32 && data.status in ['planlama', 'aktif', 'askida', 'tamamlandi', 'iptal']
-        && data.managerUid is string && data.managerUid.size() >= 1 && data.managerUid.size() <= 128 && isValidId(data.managerUid)
-        && data.managerEmail is string && data.managerEmail.size() <= 120
-        && data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 100
-        && isValidProjectManagerUids(data)
-        && isValidProjectManagersList(data)
-        && (!('managerUids' in data) || data.managerUid in data.managerUids)
-        && data.notes is string && data.notes.size() <= 2000
-        && isValidMemberIds(data)
-        && isValidOptionalCreatorFields(data)
-        && data.createdAt is timestamp
+        && data.currency is string && data.currency in ['TRY', 'USD', 'EUR']
+        && data.startDate is string && data.startDate.size() >= 1 && data.startDate.size() <= 20
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20))
+        && data.status is string && data.status in ['planlama', 'aktif', 'askida', 'tamamlandi', 'iptal']
+        && isValidProjectManagerFields(data)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -815,10 +895,17 @@ service cloud.firestore {
     function canReadTender(tenderId) {
       return exists(/databases/$(database)/documents/tenders/$(tenderId))
         && (
-          isWorkspaceAdmin(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
-          || isActiveMemberOf(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
+          isBootstrapAdmin()
+          || (
+            'ownerId' in get(/databases/$(database)/documents/tenders/$(tenderId)).data
+            && (
+              isWorkspaceAdmin(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
+              || isActiveMemberOf(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
+            )
+          )
           || (
             hasUserRecord()
+            && 'status' in currentUserData()
             && currentUserData().status == 'active'
             && 'memberIds' in get(/databases/$(database)/documents/tenders/$(tenderId)).data
             && get(/databases/$(database)/documents/tenders/$(tenderId)).data.memberIds is list
@@ -854,11 +941,11 @@ service cloud.firestore {
     }
 
     function isProjectDocManager(projectData) {
-      return projectData.managerUid == request.auth.uid
+      return ('managerUid' in projectData && projectData.managerUid == request.auth.uid)
         || (
           'managerUids' in projectData
           && projectData.managerUids is list
-          && projectData.managerUids.size() <= 20
+          && projectData.managerUids.size() <= 50
           && request.auth.uid in projectData.managerUids
         );
     }
@@ -868,13 +955,21 @@ service cloud.firestore {
         && isProjectDocManager(get(/databases/$(database)/documents/projects/$(projectId)).data);
     }
 
+    function canCreateProject(projectData) {
+      return isWorkspaceAdmin(projectData.ownerId)
+        || (
+          hasProjectsViewPermission(projectData.ownerId)
+          && isProjectDocManager(projectData)
+        );
+    }
+
     // 0A. User Authorizations (RBAC + PII Isolation)
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if isVerified() && (
         resource.data.uid == request.auth.uid
         || isBootstrapAdmin()
-        || ('managerUids' in resource.data && resource.data.managerUids is list && resource.data.managerUids.size() <= 20 && request.auth.uid in resource.data.managerUids)
+        || ('managerUids' in resource.data && resource.data.managerUids is list && resource.data.managerUids.size() <= 50 && request.auth.uid in resource.data.managerUids)
       );
       allow create: if isVerified() && isValidId(userId)
         && isValidUserAuth(incoming(), userId)
@@ -918,13 +1013,17 @@ service cloud.firestore {
           )
         );
       allow update: if isVerified() && isValidId(userId)
-        && isValidUserAuth(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
             isAdmin()
+            && incoming().role is string
+            && incoming().role in ['admin', 'ihale_sorumlusu', 'onay_yetkilisi', 'goruntuleyici']
+            && incoming().status is string
+            && incoming().status in ['pending', 'active', 'suspended']
+            && isValidPermissions(incoming().permissions)
+            && isValidManagerUids(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'department', 'role', 'status', 'workspaceOwnerId',
               'permissions', 'approvedBy', 'managerUids', 'updatedAt'
@@ -932,6 +1031,8 @@ service cloud.firestore {
           )
           || (
             request.auth.uid == userId
+            && isValidUserAuth(incoming(), userId)
+            && incoming().createdAt == existing().createdAt
             && existing().status == 'pending'
             && existing().workspaceOwnerId == ''
             && incoming().email.lower() == request.auth.token.email.lower()
@@ -951,6 +1052,8 @@ service cloud.firestore {
           )
           || (
             request.auth.uid == userId
+            && isValidUserAuth(incoming(), userId)
+            && incoming().createdAt == existing().createdAt
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt'])
           )
         );
@@ -1455,51 +1558,48 @@ service cloud.firestore {
         && isRecordCreator(existing());
     }
 
-    // 7E. Projects (Proje Yönetimi - Admin tarafından yetkilendirilen kişiler görür; işlem yetkisi sadece ilgili proje yöneticisindedir)
+    // 7E. Projects (Proje Yönetimi - Çoklu yönetici destekli ve sadeleştirilmiş yetkilendirme)
     match /projects/{projectId} {
-      allow get: if isVerified() && isValidId(projectId) && hasProjectsViewPermission(existing().ownerId);
+      allow get: if isVerified() && isValidId(projectId) && (
+        hasProjectsViewPermission(existing().ownerId)
+        || isProjectDocManager(existing())
+      );
       allow list: if isVerified() && canQueryProjectsScreen() && (
         resource.data.ownerId == request.auth.uid
         || isActiveMemberOf(resource.data.ownerId)
-        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 100 && request.auth.uid in resource.data.memberIds)
+        || resource.data.managerUid == request.auth.uid
+        || ('managerUids' in resource.data && resource.data.managerUids is list && resource.data.managerUids.size() <= 50 && request.auth.uid in resource.data.managerUids)
       );
       allow create: if isVerified() && isValidId(projectId)
         && isValidProject(incoming())
-        && hasValidCreatorOnCreate(incoming())
-        && (incoming().tenderId == '' || canReadTender(incoming().tenderId))
+        && (!('createdBy' in incoming()) || incoming().createdBy == '' || incoming().createdBy == request.auth.uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && hasProjectsViewPermission(incoming().ownerId)
-        && (
-          isWorkspaceAdmin(incoming().ownerId)
-          || isProjectDocManager(incoming())
-        );
+        && canCreateProject(incoming());
       allow update: if isVerified() && isValidId(projectId)
-        && isValidProject(incoming())
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
-        && (incoming().tenderId == '' || incoming().tenderId == existing().tenderId || canReadTender(incoming().tenderId))
         && (
           (
             isWorkspaceAdmin(existing().ownerId)
-            && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
-              || incoming().diff(existing()).affectedKeys().hasOnly(['managerUid', 'managerEmail', 'managerName', 'managerUids', 'managers', 'memberIds', 'updatedAt'])
-            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'managerUid', 'managerEmail', 'managerName', 'managerUids', 'managers', 'memberIds', 'updatedAt'
+            ])
+            && isValidProjectManagerFields(incoming())
+          )
+          || (
+            isWorkspaceAdmin(existing().ownerId)
+            && isValidProject(incoming())
           )
           || (
             hasProjectsViewPermission(existing().ownerId)
             && isProjectDocManager(existing())
-            && incoming().managerUid == existing().managerUid
-            && (!('managerUids' in existing()) ? !('managerUids' in incoming()) : (('managerUids' in incoming()) && incoming().managerUids == existing().managerUids))
-            && (!('managers' in existing()) ? !('managers' in incoming()) : (('managers' in incoming()) && incoming().managers == existing().managers))
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'projectCode', 'tenderId', 'tenderTrackingCode', 'quoteId', 'quoteNumber', 'title', 'authority',
-              'contractAmount', 'currency', 'startDate', 'endDate', 'status',
-              'notes', 'memberIds', 'updatedAt'
+            && !incoming().diff(existing()).affectedKeys().hasAny([
+              'ownerId', 'createdBy', 'createdByEmail', 'createdByName', 'createdAt',
+              'managerUid', 'managerEmail', 'managerName', 'managerUids', 'managers'
             ])
+            && isValidProject(incoming())
           )
         );
       allow delete: if isVerified() && isValidId(projectId)

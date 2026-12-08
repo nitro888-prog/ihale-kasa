@@ -189,11 +189,14 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     : null;
   const activeUsers = workspaceUsers.filter((u) => u.status === 'active');
 
+  const uniqueSelectedManagerUids = Array.from(
+    new Set(selectedManagerUids.filter(Boolean))
+  );
   const currentManagerUidSet = new Set(assignedManagers.map((m) => m.uid));
-  const selectedManagerUidSet = new Set(selectedManagerUids);
+  const selectedManagerUidSet = new Set(uniqueSelectedManagerUids);
   const hasManagerChanges =
     currentManagerUidSet.size !== selectedManagerUidSet.size ||
-    selectedManagerUids.some((uid) => !currentManagerUidSet.has(uid));
+    uniqueSelectedManagerUids.some((uid) => !currentManagerUidSet.has(uid));
 
   const mainCur: CurrencyCode = project.currency || 'TRY';
   const mainStats = financialsByCurrency[mainCur];
@@ -224,19 +227,20 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     setErrorMsg(null);
     setReassignSuccess(null);
     setSelectedManagerUids((prev) => {
-      if (prev.includes(uid)) {
-        return prev.filter((id) => id !== uid);
+      const uniquePrev = Array.from(new Set(prev.filter(Boolean)));
+      if (uniquePrev.includes(uid)) {
+        return uniquePrev.filter((id) => id !== uid);
       }
-      if (prev.length >= 20) {
+      if (uniquePrev.length >= 20) {
         setErrorMsg('Bir projeye en fazla 20 yönetici atanabilir.');
-        return prev;
+        return uniquePrev;
       }
-      return [...prev, uid];
+      return [...uniquePrev, uid];
     });
   };
 
   const handleReassignSubmit = async () => {
-    const nextManagers = selectedManagerUids
+    const nextManagers = uniqueSelectedManagerUids
       .map((uid) => {
         const active = activeUsers.find((u) => u.uid === uid);
         if (active) return active;
@@ -276,7 +280,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
         error?: string;
         operationType?: string;
         path?: string | null;
-        authInfo?: { userId?: string | null; email?: string | null; emailVerified?: boolean | null };
+        diagnostics?: Record<string, unknown>;
       } | null = null;
       try {
         if (rawMsg.startsWith('{')) {
@@ -288,13 +292,15 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
 
       console.error('[ProjectDetailModal] Yönetici atama hatası:', {
         projectId: project.id,
-        projectOwnerId: project.ownerId,
-        currentUid,
-        selectedManagerUids,
-        details: parsedInfo || rawMsg,
+        selectedManagerCount: uniqueSelectedManagerUids.length,
+        operationType: parsedInfo?.operationType || 'update',
+        path: parsedInfo?.path || null,
+        errorMessage: parsedInfo?.error || (rawMsg.startsWith('{') ? 'Firestore error' : rawMsg),
+        diagnostics: parsedInfo?.diagnostics || null,
       });
 
-      const underlyingMsg = parsedInfo?.error || rawMsg;
+      const underlyingMsg =
+        parsedInfo?.error || (rawMsg.startsWith('{') ? 'Proje yöneticileri güncellenemedi.' : rawMsg);
       if (
         underlyingMsg.includes('Missing or insufficient permissions') ||
         underlyingMsg.includes('permission-denied')
@@ -561,13 +567,13 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     Yönetici Ata (Aynı projeye birden fazla yönetici seçebilirsiniz)
                   </div>
                   <span className="text-[11px] font-mono text-[#4E5D6C]">
-                    {selectedManagerUids.length} / {activeUsers.length} seçili
+                    {uniqueSelectedManagerUids.length} / {activeUsers.length} seçili
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-2 bg-white border border-[#DCE3EC] rounded-lg">
                   {activeUsers.map((u) => {
-                    const checked = selectedManagerUids.includes(u.uid);
+                    const checked = uniqueSelectedManagerUids.includes(u.uid);
                     const hasAccess = hasProjectsAccess(u.permissions, u.role);
                     return (
                       <label
@@ -604,7 +610,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[11px] text-[#4E5D6C]">
-                    {selectedManagerUids.length === 0 ? (
+                    {uniqueSelectedManagerUids.length === 0 ? (
                       <span className="text-red-700 font-medium">
                         En az 1 proje yöneticisi seçili olmalıdır.
                       </span>
@@ -636,7 +642,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                       type="button"
                       disabled={
                         reassigning ||
-                        selectedManagerUids.length === 0 ||
+                        uniqueSelectedManagerUids.length === 0 ||
                         !hasManagerChanges
                       }
                       onClick={handleReassignSubmit}
