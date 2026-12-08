@@ -14,6 +14,10 @@ interface PdfMakeModule {
   addVirtualFileSystem: (vfs: Record<string, string>) => void;
 }
 
+const A4_CONTENT_WIDTH = 539.28; // 595.28 - (28 * 2)
+const HEADER_LOGO_COL_WIDTH = 108;
+const HEADER_TITLE_COL_WIDTH = A4_CONTENT_WIDTH - HEADER_LOGO_COL_WIDTH;
+
 let pdfMakeReadyPromise: Promise<PdfMakeModule> | null = null;
 
 async function getPdfMake(): Promise<PdfMakeModule> {
@@ -118,22 +122,35 @@ export async function downloadSalesQuotePdf(params: {
 
   const content: Content[] = [];
 
-  // 1. Kurumsal Antet Başlık Bandı
+  // 1. Kurumsal Antet Başlık Bandı (Tam yatay & dikey ortalı logo + 3pt alt vurgu şeridi)
+  const sellerHeaderUpper = sellerName.toUpperCase();
+  const sellerHeaderFontSize = sellerHeaderUpper.length > 52 ? 7.5 : 8.5;
+  const metaLineText = `Belge No: ${quote.quoteNumber}   ·   Tarih: ${formatTurkishDate(
+    quote.issueDate
+  )}   ·   Para Birimi: ${quote.currency}`;
+  const metaLineFontSize = metaLineText.length > 68 ? 7.8 : 8.5;
+  const estimatedExtraWrapLines = sellerHeaderUpper.length > 74 ? 1 : 0;
+  const logoVerticalMargin = 11 + estimatedExtraWrapLines * 5;
+
   const headerCells: TableCell[] = [];
   if (logoDataUrl) {
     headerCells.push({
-      image: logoDataUrl,
-      width: 74,
-      alignment: 'center',
+      stack: [
+        {
+          image: logoDataUrl,
+          fit: [78, 50],
+          alignment: 'center',
+        },
+      ],
       fillColor: '#FFFFFF',
-      margin: [10, 10, 10, 10],
+      margin: [0, logoVerticalMargin, 0, logoVerticalMargin],
     });
   }
   headerCells.push({
     stack: [
       {
-        text: sellerName.toUpperCase(),
-        fontSize: 8.5,
+        text: sellerHeaderUpper,
+        fontSize: sellerHeaderFontSize,
         bold: true,
         color: '#7DD3FC',
         margin: [0, 0, 0, 3],
@@ -143,43 +160,84 @@ export async function downloadSalesQuotePdf(params: {
         fontSize: 16,
         bold: true,
         color: '#FFFFFF',
-        margin: [0, 0, 0, 3],
+        margin: [0, 0, 0, 4],
       },
       {
-        text: `Belge No: ${quote.quoteNumber}   ·   Tarih: ${formatTurkishDate(
-          quote.issueDate
-        )}   ·   Para Birimi: ${quote.currency}`,
-        fontSize: 8.5,
+        text: metaLineText,
+        fontSize: metaLineFontSize,
         color: '#CBD5E1',
       },
     ],
     fillColor: '#0B2239',
-    margin: [14, 10, 14, 10],
+    margin: [16, 13, 16, 13],
   });
-
-  const accentRow: TableCell[] =
-    headerCells.length === 2
-      ? [
-          { text: '', fillColor: '#00AEEF', margin: [0, 0, 0, 0] },
-          { text: '', fillColor: '#007A53', margin: [0, 0, 0, 0] },
-        ]
-      : [{ text: '', fillColor: '#007A53', margin: [0, 0, 0, 0] }];
 
   content.push({
     table: {
-      widths: logoDataUrl ? [96, '*'] : ['*'],
-      body: [headerCells, accentRow],
+      widths: logoDataUrl ? [HEADER_LOGO_COL_WIDTH, '*'] : ['*'],
+      body: [headerCells],
     },
     layout: {
-      hLineWidth: (i: number) => (i === 0 ? 0.6 : 0),
-      vLineWidth: (i: number) => (logoDataUrl && i === 0 ? 0.6 : 0),
-      hLineColor: () => '#DCE3EC',
-      vLineColor: () => '#DCE3EC',
-      paddingTop: (i: number) => (i === 1 ? 1.5 : 0),
-      paddingBottom: (i: number) => (i === 1 ? 1.5 : 0),
+      hLineWidth: () => 0,
+      vLineWidth: () => 0,
+      paddingTop: () => 0,
+      paddingBottom: () => 0,
       paddingLeft: () => 0,
       paddingRight: () => 0,
     },
+    margin: [0, 0, 0, 0],
+  });
+
+  const headerBorderHeight = 72 + estimatedExtraWrapLines * 10;
+
+  content.push({
+    canvas: logoDataUrl
+      ? [
+          {
+            type: 'line',
+            x1: 0,
+            y1: -headerBorderHeight,
+            x2: HEADER_LOGO_COL_WIDTH,
+            y2: -headerBorderHeight,
+            lineWidth: 0.6,
+            lineColor: '#DCE3EC',
+          },
+          {
+            type: 'line',
+            x1: 0,
+            y1: -headerBorderHeight,
+            x2: 0,
+            y2: 0,
+            lineWidth: 0.6,
+            lineColor: '#DCE3EC',
+          },
+          {
+            type: 'rect',
+            x: 0,
+            y: 0,
+            w: HEADER_LOGO_COL_WIDTH,
+            h: 3,
+            color: '#00AEEF',
+          },
+          {
+            type: 'rect',
+            x: HEADER_LOGO_COL_WIDTH,
+            y: 0,
+            w: HEADER_TITLE_COL_WIDTH,
+            h: 3,
+            color: '#007A53',
+          },
+        ]
+      : [
+          {
+            type: 'rect',
+            x: 0,
+            y: 0,
+            w: A4_CONTENT_WIDTH,
+            h: 3,
+            color: '#007A53',
+          },
+        ],
     margin: [0, 0, 0, 12],
   });
 
@@ -206,14 +264,17 @@ export async function downloadSalesQuotePdf(params: {
     sellerName,
     sellerTax,
     sellerContact,
-    `Düzenleme Tarihi: ${formatTurkishDate(quote.issueDate)}`,
-    quote.validUntilDate
-      ? `Geçerlilik Tarihi: ${formatTurkishDate(quote.validUntilDate)}`
-      : '',
+    [
+      `Düzenleme: ${formatTurkishDate(quote.issueDate)}`,
+      quote.validUntilDate ? `Geçerlilik: ${formatTurkishDate(quote.validUntilDate)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
   ].filter(Boolean);
 
   content.push({
     table: {
+      dontBreakRows: true,
       widths: ['*', '*'],
       body: [
         [
@@ -231,11 +292,12 @@ export async function downloadSalesQuotePdf(params: {
                 fontSize: i === 0 ? 9.5 : 8,
                 bold: i === 0,
                 color: i === 0 ? '#0B2239' : '#334155',
+                lineHeight: 1.25,
                 margin: [0, 0, 0, 2] as [number, number, number, number],
               })),
             ],
             fillColor: '#F8FAFC',
-            margin: [10, 8, 10, 8],
+            margin: [11, 9, 11, 9],
           },
           {
             stack: [
@@ -251,18 +313,19 @@ export async function downloadSalesQuotePdf(params: {
                 fontSize: i === 0 ? 9.5 : 8,
                 bold: i === 0,
                 color: i === 0 ? '#0B2239' : '#334155',
+                lineHeight: 1.25,
                 margin: [0, 0, 0, 2] as [number, number, number, number],
               })),
             ],
             fillColor: '#F8FAFC',
-            margin: [10, 8, 10, 8],
+            margin: [11, 9, 11, 9],
           },
         ],
       ],
     },
     layout: {
-      hLineWidth: () => 0.75,
-      vLineWidth: () => 0.75,
+      hLineWidth: () => 0.7,
+      vLineWidth: () => 0.7,
       hLineColor: () => '#DCE3EC',
       vLineColor: () => '#DCE3EC',
     },
@@ -275,7 +338,7 @@ export async function downloadSalesQuotePdf(params: {
     fontSize: 10,
     bold: true,
     color: '#0B2239',
-    margin: [0, 0, 0, 6],
+    margin: [0, 0, 0, 5],
   });
 
   if (isProforma) {
@@ -304,16 +367,16 @@ export async function downloadSalesQuotePdf(params: {
     });
   }
 
-  // 4. Kalemler Tablosu
+  // 4. Kalemler Tablosu (Tek satır hizalı başlıklar ve dengeli sütun ölçüleri)
   const itemHeader: TableCell[] = [
-    { text: '#', style: 'tableHeader', alignment: 'center', margin: [4, 5, 4, 5] },
-    { text: 'Stok / Parça No', style: 'tableHeader', alignment: 'left', margin: [5, 5, 5, 5] },
-    { text: 'Ürün / Malzeme & Açıklama', style: 'tableHeader', alignment: 'left', margin: [5, 5, 5, 5] },
-    { text: 'Miktar', style: 'tableHeader', alignment: 'right', margin: [5, 5, 5, 5] },
-    { text: `Birim Fiyat (${quote.currency})`, style: 'tableHeader', alignment: 'right', margin: [5, 5, 5, 5] },
-    { text: 'İsk. %', style: 'tableHeader', alignment: 'right', margin: [4, 5, 4, 5] },
-    { text: 'KDV %', style: 'tableHeader', alignment: 'right', margin: [4, 5, 4, 5] },
-    { text: `Tutar (KDV Hariç)`, style: 'tableHeader', alignment: 'right', margin: [5, 5, 5, 5] },
+    { text: '#', style: 'tableHeader', alignment: 'center' },
+    { text: 'Stok / Parça No', style: 'tableHeader', alignment: 'left' },
+    { text: 'Ürün / Malzeme & Açıklama', style: 'tableHeader', alignment: 'left' },
+    { text: 'Miktar', style: 'tableHeader', alignment: 'right' },
+    { text: `Birim Fiyat (${quote.currency})`, style: 'tableHeader', alignment: 'right' },
+    { text: 'İsk. %', style: 'tableHeader', alignment: 'right' },
+    { text: 'KDV %', style: 'tableHeader', alignment: 'right' },
+    { text: 'Tutar (KDV Hariç)', style: 'tableHeader', alignment: 'right' },
   ];
 
   const itemRows: TableCell[][] = quote.items.map((item, idx) => {
@@ -331,36 +394,32 @@ export async function downloadSalesQuotePdf(params: {
     }
     const rowBg = idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
     return [
-      { text: String(idx + 1), fontSize: 8, alignment: 'center', fillColor: rowBg, margin: [4, 5, 4, 5] },
-      { text: codeText, fontSize: 7.5, color: '#334155', fillColor: rowBg, margin: [5, 5, 5, 5] },
-      { stack: descStack, fillColor: rowBg, margin: [5, 5, 5, 5] },
+      { text: String(idx + 1), fontSize: 8, alignment: 'center', fillColor: rowBg },
+      { text: codeText, fontSize: 7.5, color: '#334155', fillColor: rowBg },
+      { stack: descStack, fillColor: rowBg },
       {
         text: `${item.quantity} ${item.unit}`,
         fontSize: 8,
         alignment: 'right',
         fillColor: rowBg,
-        margin: [5, 5, 5, 5],
       },
       {
         text: formatCurrency(item.unitPrice, quote.currency),
         fontSize: 8,
         alignment: 'right',
         fillColor: rowBg,
-        margin: [5, 5, 5, 5],
       },
       {
         text: item.discountRate > 0 ? `%${item.discountRate}` : '-',
         fontSize: 7.8,
         alignment: 'right',
         fillColor: rowBg,
-        margin: [4, 5, 4, 5],
       },
       {
         text: `%${item.vatRate}`,
         fontSize: 7.8,
         alignment: 'right',
         fillColor: rowBg,
-        margin: [4, 5, 4, 5],
       },
       {
         text: formatCurrency(item.subtotal, quote.currency),
@@ -368,7 +427,6 @@ export async function downloadSalesQuotePdf(params: {
         bold: true,
         alignment: 'right',
         fillColor: rowBg,
-        margin: [5, 5, 5, 5],
       },
     ];
   });
@@ -381,7 +439,7 @@ export async function downloadSalesQuotePdf(params: {
         alignment: 'center',
         fontSize: 8,
         color: '#4E5D6C',
-        margin: [6, 10, 6, 10],
+        margin: [0, 6, 0, 6],
       },
       {},
       {},
@@ -396,53 +454,58 @@ export async function downloadSalesQuotePdf(params: {
   content.push({
     table: {
       headerRows: 1,
-      widths: [18, 68, '*', 48, 68, 30, 30, 74],
+      dontBreakRows: true,
+      widths: [18, 58, '*', 44, 68, 28, 30, 74],
       body: [itemHeader, ...itemRows],
     },
     layout: {
-      hLineWidth: (i: number) => (i === 0 || i === 1 ? 1 : 0.5),
+      hLineWidth: (i: number) => (i === 0 || i === 1 ? 0.9 : 0.5),
       vLineWidth: () => 0.4,
       hLineColor: () => '#DCE3EC',
       vLineColor: () => '#E5E7EB',
+      paddingLeft: () => 4,
+      paddingRight: () => 4,
+      paddingTop: (i: number) => (i === 0 ? 6 : 5.5),
+      paddingBottom: (i: number) => (i === 0 ? 6 : 5.5),
     },
-    margin: [0, 0, 0, 12],
+    margin: [0, 0, 0, 14],
   });
 
   // 5. Toplamlar Kutusu + Ticari Şartlar
   const totalsRows: TableCell[][] = [
     [
-      { text: 'Ara Toplam (KDV Hariç)', fontSize: 8, color: '#4E5D6C', margin: [8, 4, 8, 4] },
+      { text: 'Ara Toplam (KDV Hariç)', fontSize: 8, color: '#4E5D6C', margin: [9, 5, 8, 5] },
       {
         text: formatCurrency(quote.subtotalAmount, quote.currency),
         fontSize: 8.5,
         bold: true,
         alignment: 'right',
-        margin: [8, 4, 8, 4],
+        margin: [8, 5, 9, 5],
       },
     ],
   ];
 
   if (quote.discountTotal > 0) {
     totalsRows.push([
-      { text: 'Toplam İskonto', fontSize: 8, color: '#4E5D6C', margin: [8, 4, 8, 4] },
+      { text: 'Toplam İskonto', fontSize: 8, color: '#4E5D6C', margin: [9, 5, 8, 5] },
       {
         text: `-${formatCurrency(quote.discountTotal, quote.currency)}`,
         fontSize: 8.5,
         color: '#B91C1C',
         alignment: 'right',
-        margin: [8, 4, 8, 4],
+        margin: [8, 5, 9, 5],
       },
     ]);
   }
 
   totalsRows.push([
-    { text: 'Toplam KDV', fontSize: 8, color: '#4E5D6C', margin: [8, 4, 8, 4] },
+    { text: 'Toplam KDV', fontSize: 8, color: '#4E5D6C', margin: [9, 5, 8, 5] },
     {
       text: formatCurrency(quote.vatTotal, quote.currency),
       fontSize: 8.5,
       bold: true,
       alignment: 'right',
-      margin: [8, 4, 8, 4],
+      margin: [8, 5, 9, 5],
     },
   ]);
 
@@ -453,7 +516,7 @@ export async function downloadSalesQuotePdf(params: {
       bold: true,
       color: '#FFFFFF',
       fillColor: '#0B2239',
-      margin: [8, 6, 8, 6],
+      margin: [9, 6.5, 8, 6.5],
     },
     {
       text: formatCurrency(quote.grandTotal, quote.currency),
@@ -462,7 +525,7 @@ export async function downloadSalesQuotePdf(params: {
       color: '#FFFFFF',
       fillColor: '#0B2239',
       alignment: 'right',
-      margin: [8, 6, 8, 6],
+      margin: [8, 6.5, 9, 6.5],
     },
   ]);
 
@@ -483,6 +546,7 @@ export async function downloadSalesQuotePdf(params: {
         { text: val.trim(), color: '#334155' },
       ],
       fontSize: 7.8,
+      lineHeight: 1.3,
       margin: [0, 0, 0, 3],
     });
   };
@@ -502,16 +566,33 @@ export async function downloadSalesQuotePdf(params: {
   }
 
   content.push({
+    unbreakable: true,
     columns: [
       {
         width: '*',
-        stack: termsStack,
-        margin: [0, 0, 14, 0],
+        table: {
+          widths: ['*'],
+          body: [
+            [
+              {
+                stack: termsStack,
+                fillColor: '#F8FAFC',
+                margin: [10, 8, 10, 8],
+              },
+            ],
+          ],
+        },
+        layout: {
+          hLineWidth: () => 0.6,
+          vLineWidth: () => 0.6,
+          hLineColor: () => '#DCE3EC',
+          vLineColor: () => '#DCE3EC',
+        },
       },
       {
-        width: 215,
+        width: 224,
         table: {
-          widths: ['*', 'auto'],
+          widths: ['*', 92],
           body: totalsRows,
         },
         layout: {
@@ -522,52 +603,127 @@ export async function downloadSalesQuotePdf(params: {
         },
       },
     ],
-    margin: [0, 0, 0, 18],
+    columnGap: 14,
+    margin: [0, 0, 0, 14],
   });
 
   // 6. Proforma Bilgilendirme Notu & İmza Bloğu
   if (isProforma) {
     content.push({
-      text: 'BİLGİLENDİRME: İşbu Proforma Fatura bilgi ve sipariş teyidi amacıyla düzenlenmiş olup mali belge (resmi e-Fatura / e-Arşiv Fatura) yerine geçmez.',
-      fontSize: 7.5,
-      italics: true,
-      color: '#4E5D6C',
-      margin: [0, 0, 0, 16],
+      table: {
+        widths: ['*'],
+        body: [
+          [
+            {
+              text: 'BİLGİLENDİRME: İşbu Proforma Fatura bilgi ve sipariş teyidi amacıyla düzenlenmiş olup mali belge (resmi e-Fatura / e-Arşiv Fatura) yerine geçmez.',
+              fontSize: 7.5,
+              italics: true,
+              color: '#334155',
+              fillColor: '#F8FAFC',
+              margin: [10, 6, 10, 6],
+            },
+          ],
+        ],
+      },
+      layout: {
+        hLineWidth: () => 0.6,
+        vLineWidth: (i: number) => (i === 0 ? 2.5 : 0.6),
+        hLineColor: () => '#DCE3EC',
+        vLineColor: (i: number) => (i === 0 ? '#00AEEF' : '#DCE3EC'),
+      },
+      margin: [0, 0, 0, 14],
     });
   }
 
   content.push({
-    columns: [
-      {
-        width: '*',
-        stack: [
-          { text: 'MÜŞTERİ SİPARİŞ ONAYI (KAŞE / İMZA)', fontSize: 7.5, bold: true, color: '#4E5D6C' },
-          { text: quote.customerName, fontSize: 8, bold: true, color: '#0B2239', margin: [0, 2, 0, 22] },
-          { text: 'Tarih: ____ / ____ / 20____', fontSize: 7.5, color: '#4E5D6C' },
-        ],
-      },
-      {
-        width: '*',
-        alignment: 'right',
-        stack: [
-          { text: `${sellerName.toUpperCase()} YETKİLİ İMZA`, fontSize: 7.5, bold: true, color: '#4E5D6C' },
+    table: {
+      dontBreakRows: true,
+      widths: ['*', '*'],
+      body: [
+        [
           {
-            text: companyProfile?.authorizedPerson || 'Satış & Teklif Birimi',
-            fontSize: 8,
-            bold: true,
-            color: '#0B2239',
-            margin: [0, 2, 0, 22],
+            stack: [
+              {
+                text: 'MÜŞTERİ SİPARİŞ ONAYI (KAŞE / İMZA)',
+                fontSize: 7.5,
+                bold: true,
+                color: '#4E5D6C',
+                alignment: 'center',
+              },
+              {
+                text: quote.customerName,
+                fontSize: 8.2,
+                bold: true,
+                color: '#0B2239',
+                alignment: 'center',
+                margin: [0, 3, 0, 26],
+              },
+              {
+                text: '______________________________',
+                fontSize: 7.5,
+                color: '#94A3B8',
+                alignment: 'center',
+                margin: [0, 0, 0, 4],
+              },
+              {
+                text: 'Tarih: ____ / ____ / 20____',
+                fontSize: 7.5,
+                color: '#4E5D6C',
+                alignment: 'center',
+              },
+            ],
+            fillColor: '#FFFFFF',
+            margin: [10, 9, 10, 9],
           },
-          { text: `Belge Tarihi: ${formatTurkishDate(quote.issueDate)}`, fontSize: 7.5, color: '#4E5D6C' },
+          {
+            stack: [
+              {
+                text: `${sellerName.toUpperCase()} YETKİLİ İMZA`,
+                fontSize: 7.5,
+                bold: true,
+                color: '#4E5D6C',
+                alignment: 'center',
+              },
+              {
+                text: companyProfile?.authorizedPerson || 'Satış & Teklif Birimi',
+                fontSize: 8.2,
+                bold: true,
+                color: '#0B2239',
+                alignment: 'center',
+                margin: [0, 3, 0, 26],
+              },
+              {
+                text: '______________________________',
+                fontSize: 7.5,
+                color: '#94A3B8',
+                alignment: 'center',
+                margin: [0, 0, 0, 4],
+              },
+              {
+                text: `Belge Tarihi: ${formatTurkishDate(quote.issueDate)}`,
+                fontSize: 7.5,
+                color: '#4E5D6C',
+                alignment: 'center',
+              },
+            ],
+            fillColor: '#FFFFFF',
+            margin: [10, 9, 10, 9],
+          },
         ],
-      },
-    ],
+      ],
+    },
+    layout: {
+      hLineWidth: () => 0.6,
+      vLineWidth: () => 0.6,
+      hLineColor: () => '#DCE3EC',
+      vLineColor: () => '#DCE3EC',
+    },
   });
 
   const docDefinition: TDocumentDefinitions = {
     pageSize: 'A4',
     pageOrientation: 'portrait',
-    pageMargins: [28, 28, 28, 36],
+    pageMargins: [28, 28, 28, 40],
     defaultStyle: {
       font: 'Roboto',
       fontSize: 8.5,
@@ -582,19 +738,39 @@ export async function downloadSalesQuotePdf(params: {
       },
     },
     footer: (currentPage: number, pageCount: number) => ({
-      columns: [
+      stack: [
         {
-          text: `${sellerName} · ${isProforma ? 'Proforma Fatura' : 'Teklif Mektubu'} (${quote.quoteNumber})`,
-          fontSize: 7.5,
-          color: '#4E5D6C',
-          margin: [28, 10, 0, 0],
+          canvas: [
+            {
+              type: 'line',
+              x1: 28,
+              y1: 0,
+              x2: 567.28,
+              y2: 0,
+              lineWidth: 0.5,
+              lineColor: '#DCE3EC',
+            },
+          ],
+          margin: [0, 4, 0, 5],
         },
         {
-          text: `Sayfa ${currentPage} / ${pageCount}`,
-          fontSize: 7.5,
-          color: '#4E5D6C',
-          alignment: 'right',
-          margin: [0, 10, 28, 0],
+          columns: [
+            {
+              width: '*',
+              text: `${sellerName} · ${isProforma ? 'Proforma Fatura' : 'Teklif Mektubu'} (${quote.quoteNumber})`,
+              fontSize: 7.5,
+              color: '#4E5D6C',
+              margin: [28, 0, 0, 0],
+            },
+            {
+              width: 'auto',
+              text: `Sayfa ${currentPage} / ${pageCount}`,
+              fontSize: 7.5,
+              color: '#4E5D6C',
+              alignment: 'right',
+              margin: [0, 0, 28, 0],
+            },
+          ],
         },
       ],
     }),
