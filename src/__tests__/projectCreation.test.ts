@@ -926,4 +926,13 @@ describe('firestore.rules project rules verification & parity', () => {
       })
     ).toBe(false);
   });
+
+  it('contains salesQuotes link/status fast-path update rules in firestore.rules', () => {
+    expect(RULES_TEXT).toContain('function isValidSalesQuoteLinkOrStatus(data)');
+    expect(RULES_TEXT).toContain(
+      "'status', 'orderConfirmedDate', 'linkedProjectId', 'linkedProjectCode', 'updatedAt'"
+    );
+    expect(RULES_TEXT).toContain('&& isValidSalesQuoteLinkOrStatus(incoming())');
+  });
 });
+
