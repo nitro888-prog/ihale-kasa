@@ -1,0 +1,34 @@
+name: İhaleKasa Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Paketleri yükle
+        run: npm ci
+
+      - name: Projeyi derle
+        run: npm run build
+
+      - name: Dist çıktısını sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: ihale-kasa-dist
+          path: dist/
+          if-no-files-found: error
