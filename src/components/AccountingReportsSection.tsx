@@ -37,8 +37,10 @@ import {
 } from '../lib/trackingAndCalendar';
 import {
   downloadAccountingReportPdf,
+  downloadCompanyStatementPdf,
   formatCurrencyBucketsCompact,
 } from '../lib/accountingReportPdf';
+import { trEquals, trIncludes, trLower } from '../lib/turkishSearch';
 
 type ReportMode = 'open_accounts' | 'invoices' | 'cheques' | 'tax_summary';
 type OpenAccountFilterMode =
@@ -162,6 +164,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
     useState<boolean>(true);
 
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingCompanyPdfKey, setExportingCompanyPdfKey] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const todayStr = getTodayDateStr();
@@ -244,13 +247,13 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
   const openAccountRows = useMemo<OpenAccountRow[]>(() => {
     const companyByLower = new Map<string, AccountingCompany>();
     for (const c of companies) {
-      companyByLower.set(c.name.trim().toLowerCase(), c);
+      companyByLower.set(trLower(c.name.trim()), c);
     }
 
     const rowMap = new Map<string, OpenAccountRow>();
     const ensureRow = (rawName: string): OpenAccountRow => {
       const trimmed = rawName.trim() || 'Firma';
-      const key = trimmed.toLowerCase();
+      const key = trLower(trimmed);
       const existing = rowMap.get(key);
       if (existing) return existing;
       const compObj = companyByLower.get(key) || null;
@@ -360,7 +363,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
       }
     }
 
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     const list: OpenAccountRow[] = [];
 
     for (const row of rowMap.values()) {
@@ -388,18 +391,15 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
       row.hasAnyOpenBalance = anyOpenBal;
       row.hasAnyOpenCheque = anyOpenChq;
 
-      if (
-        companyFilter !== 'all' &&
-        row.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(row.companyName, companyFilter)) {
         continue;
       }
 
       if (q) {
         const matchesSearch =
-          row.companyName.toLowerCase().includes(q) ||
-          (row.companyObj?.taxNumber || '').toLowerCase().includes(q) ||
-          (row.companyObj?.contactPerson || '').toLowerCase().includes(q);
+          trIncludes(row.companyName, q) ||
+          trIncludes(row.companyObj?.taxNumber || '', q) ||
+          trIncludes(row.companyObj?.contactPerson || '', q);
         if (!matchesSearch) continue;
       }
 
@@ -473,7 +473,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
   // 2. FATURALAR & HAREKET RAPORU VERİSİ
   const reportInvoices = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return entries.filter((e) => {
       if (invoiceScope === 'invoices_only') {
         if (e.entryType !== 'alis_faturasi' && e.entryType !== 'satis_faturasi') {
@@ -508,10 +508,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
       }
       if (currencyFilter !== 'all' && e.currency !== currencyFilter) return false;
       if (tenderFilter !== 'all' && e.tenderId !== tenderFilter) return false;
-      if (
-        companyFilter !== 'all' &&
-        e.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(e.companyName, companyFilter)) {
         return false;
       }
       if (dateFrom && e.entryDate < dateFrom) return false;
@@ -519,12 +516,12 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
       if (!q) return true;
       return (
-        e.companyName.toLowerCase().includes(q) ||
-        e.title.toLowerCase().includes(q) ||
-        e.invoiceNo.toLowerCase().includes(q) ||
-        e.tenderTrackingCode.toLowerCase().includes(q) ||
-        e.stockNumber.toLowerCase().includes(q) ||
-        e.partNumber.toLowerCase().includes(q)
+        trIncludes(e.companyName, q) ||
+        trIncludes(e.title, q) ||
+        trIncludes(e.invoiceNo, q) ||
+        trIncludes(e.tenderTrackingCode, q) ||
+        trIncludes(e.stockNumber, q) ||
+        trIncludes(e.partNumber, q)
       );
     });
   }, [
@@ -573,7 +570,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
   // 3. ÇEK PORTFÖY & VADE RAPORU VERİSİ
   const reportCheques = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return cheques.filter((ch) => {
       if (chequeDirection !== 'all' && ch.direction !== chequeDirection) {
         return false;
@@ -600,10 +597,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
       if (currencyFilter !== 'all' && ch.currency !== currencyFilter) return false;
       if (tenderFilter !== 'all' && ch.tenderId !== tenderFilter) return false;
-      if (
-        companyFilter !== 'all' &&
-        ch.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(ch.companyName, companyFilter)) {
         return false;
       }
       if (dateFrom && ch.dueDate < dateFrom) return false;
@@ -611,12 +605,12 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
       if (!q) return true;
       return (
-        ch.chequeNo.toLowerCase().includes(q) ||
-        ch.bankName.toLowerCase().includes(q) ||
-        ch.companyName.toLowerCase().includes(q) ||
-        ch.drawerName.toLowerCase().includes(q) ||
-        ch.endorsedTo.toLowerCase().includes(q) ||
-        ch.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(ch.chequeNo, q) ||
+        trIncludes(ch.bankName, q) ||
+        trIncludes(ch.companyName, q) ||
+        trIncludes(ch.drawerName, q) ||
+        trIncludes(ch.endorsedTo, q) ||
+        trIncludes(ch.tenderTrackingCode, q)
       );
     });
   }, [
@@ -668,7 +662,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
   // 4. KDV & KURUMLAR VERGİSİ RAPORU VERİSİ
   const taxRelevantEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return entries.filter((e) => {
       if (e.paymentStatus === 'iptal') return false;
       const isAllowedType =
@@ -679,10 +673,7 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
       if (currencyFilter !== 'all' && e.currency !== currencyFilter) return false;
       if (tenderFilter !== 'all' && e.tenderId !== tenderFilter) return false;
-      if (
-        companyFilter !== 'all' &&
-        e.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(e.companyName, companyFilter)) {
         return false;
       }
       if (dateFrom && e.entryDate < dateFrom) return false;
@@ -690,10 +681,10 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
 
       if (!q) return true;
       return (
-        e.companyName.toLowerCase().includes(q) ||
-        e.title.toLowerCase().includes(q) ||
-        e.invoiceNo.toLowerCase().includes(q) ||
-        e.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(e.companyName, q) ||
+        trIncludes(e.title, q) ||
+        trIncludes(e.invoiceNo, q) ||
+        trIncludes(e.tenderTrackingCode, q)
       );
     });
   }, [
@@ -1930,6 +1921,43 @@ export const AccountingReportsSection: React.FC<AccountingReportsSectionProps> =
                           </td>
                           <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={exportingCompanyPdfKey === row.key}
+                                onClick={async () => {
+                                  const preferredCurrency: CurrencyCode =
+                                    currencyFilter !== 'all' ? currencyFilter : displayCurs[0];
+                                  setExportingCompanyPdfKey(row.key);
+                                  setPdfError(null);
+                                  try {
+                                    await downloadCompanyStatementPdf({
+                                      ownCompanyName: companyName,
+                                      company: row.companyObj || { name: row.companyName },
+                                      entries,
+                                      cheques,
+                                      currency: preferredCurrency,
+                                      dateFrom,
+                                      dateTo,
+                                    });
+                                  } catch (err) {
+                                    setPdfError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Cari ekstre PDF oluşturulamadı.'
+                                    );
+                                  } finally {
+                                    setExportingCompanyPdfKey(null);
+                                  }
+                                }}
+                                className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-[#0B2239] hover:bg-[#143252] text-white font-semibold rounded-md cursor-pointer disabled:opacity-60"
+                              >
+                                {exportingCompanyPdfKey === row.key ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FileDown className="w-3.5 h-3.5 text-[#FBBF24]" />
+                                )}
+                                <span>Ekstre PDF</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => onInspectCompanyInEntries(row.companyName)}

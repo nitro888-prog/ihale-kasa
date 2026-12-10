@@ -1556,6 +1556,156 @@ async function startServer() {
     });
   });
 
+  app.get('/api/notifications/status', requireFirebaseAuth, (_req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    const mailFrom = (process.env.MAIL_FROM || '').trim();
+    const webhookUrl = (process.env.REMINDER_WEBHOOK_URL || '').trim();
+    return res.json({
+      emailConfigured: Boolean(resendKey && mailFrom),
+      mailFromConfigured: Boolean(mailFrom),
+      webhookConfigured: Boolean(webhookUrl),
+    });
+  });
+
+  app.post(
+    '/api/notifications/send-tender-reminder',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body || {}) as {
+        toEmails?: unknown;
+        subject?: unknown;
+        textBody?: unknown;
+        htmlBody?: unknown;
+        whatsappPhone?: unknown;
+        whatsappText?: unknown;
+      };
+
+      const rawEmails = Array.isArray(body.toEmails)
+        ? body.toEmails.map((item) => String(item || '').trim())
+        : typeof body.toEmails === 'string'
+        ? body.toEmails.split(/[,;\s]+/).map((item) => item.trim())
+        : [];
+      const toEmails = Array.from(
+        new Set(rawEmails.filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+      ).slice(0, 20);
+
+      const subject = String(body.subject || '').trim().slice(0, 240);
+      const textBody = String(body.textBody || '').trim().slice(0, 20000);
+      const htmlBody = String(body.htmlBody || '').trim().slice(0, 40000);
+      const whatsappPhone = String(body.whatsappPhone || '').trim().slice(0, 40);
+      const whatsappText = String(body.whatsappText || '').trim().slice(0, 10000);
+
+      if (!subject || !textBody) {
+        return res.status(400).json({
+          ok: false,
+          sent: false,
+          reason: 'Hatırlatma başlığı ve özet metni gereklidir.',
+        });
+      }
+
+      const resendKey = (process.env.RESEND_API_KEY || '').trim();
+      const mailFrom = (process.env.MAIL_FROM || '').trim();
+      const webhookUrl = (process.env.REMINDER_WEBHOOK_URL || '').trim();
+      const emailConfigured = Boolean(resendKey && mailFrom);
+      const webhookConfigured = Boolean(webhookUrl);
+
+      if (!emailConfigured && !webhookConfigured) {
+        return res.json({
+          ok: false,
+          configured: false,
+          sent: false,
+          reason:
+            'Sunucuda otomatik e-posta (RESEND_API_KEY / MAIL_FROM) veya webhook (REMINDER_WEBHOOK_URL) servisi yapılandırılmamış. Tarayıcı dışı gönderim için Gmail / WhatsApp hızlı paylaşımını kullanabilirsiniz.',
+        });
+      }
+
+      let emailSent = false;
+      let webhookSent = false;
+      const errors: string[] = [];
+
+      if (emailConfigured) {
+        if (toEmails.length === 0) {
+          errors.push('E-posta gönderimi için en az bir geçerli alıcı adresi girin.');
+        } else {
+          try {
+            const mailRes = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resendKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: mailFrom,
+                to: toEmails,
+                subject,
+                text: textBody,
+                ...(htmlBody ? { html: htmlBody } : {}),
+              }),
+              signal: AbortSignal.timeout(10000),
+            });
+            if (mailRes.ok) {
+              emailSent = true;
+            } else {
+              const errText = await mailRes.text().catch(() => '');
+              errors.push(`E-posta servisi yanıtı (${mailRes.status}): ${errText.slice(0, 160)}`);
+            }
+          } catch (err) {
+            errors.push(
+              `E-posta gönderim hatası: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+      }
+
+      if (webhookConfigured) {
+        try {
+          const hookRes = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              source: 'ihalekasa',
+              triggeredByUid: req.firebaseUser?.uid || '',
+              triggeredByEmail: req.firebaseUser?.email || '',
+              toEmails,
+              whatsappPhone,
+              subject,
+              textBody,
+              whatsappText,
+              sentAt: new Date().toISOString(),
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (hookRes.ok) {
+            webhookSent = true;
+          } else {
+            errors.push(`Webhook yanıtı (${hookRes.status})`);
+          }
+        } catch (err) {
+          errors.push(
+            `Webhook gönderim hatası: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+
+      const sent = emailSent || webhookSent;
+      return res.status(sent ? 200 : 502).json({
+        ok: sent,
+        configured: true,
+        sent,
+        emailSent,
+        webhookSent,
+        recipientCount: toEmails.length,
+        reason: sent
+          ? undefined
+          : errors.join(' | ') || 'Hatırlatma gönderilemedi.',
+      });
+    }
+  );
+
   app.use('/api', (_req, res) => {
     return res.status(404).json({
       error: 'İstenen API uç noktası bulunamadı.',

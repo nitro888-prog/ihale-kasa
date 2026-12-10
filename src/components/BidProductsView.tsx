@@ -3,6 +3,7 @@ import { LayoutGrid, List, Package, Plus, Search } from 'lucide-react';
 import { BidProduct, Tender } from '../types/tender';
 import { BidProductCard } from './BidProductCard';
 import { BidProductsTable } from './BidProductsTable';
+import { trIncludes } from '../lib/turkishSearch';
 
 type ProductViewMode = 'cards' | 'list';
 const VIEW_MODE_STORAGE_KEY = 'tiniatech_products_view_mode';
@@ -59,18 +60,18 @@ export const BidProductsView: React.FC<BidProductsViewProps> = ({
   };
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return products.filter((p) => {
       if (tenderFilter !== 'all' && p.tenderId !== tenderFilter) {
         return false;
       }
       if (!q) return true;
       return (
-        p.materialName.toLowerCase().includes(q) ||
-        p.stockNumber.toLowerCase().includes(q) ||
-        p.partNumber.toLowerCase().includes(q) ||
-        p.supplierCompany.toLowerCase().includes(q) ||
-        p.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(p.materialName, q) ||
+        trIncludes(p.stockNumber, q) ||
+        trIncludes(p.partNumber, q) ||
+        trIncludes(p.supplierCompany, q) ||
+        trIncludes(p.tenderTrackingCode, q)
       );
     });
   }, [products, search, tenderFilter]);

@@ -28,6 +28,7 @@ import {
   formatCurrency,
   getTodayDateStr,
 } from '../lib/trackingAndCalendar';
+import { trEquals, trIncludes } from '../lib/turkishSearch';
 
 interface SalesQuoteFormModalProps {
   open: boolean;
@@ -330,14 +331,14 @@ export const SalesQuoteFormModal: React.FC<SalesQuoteFormModalProps> = ({
   };
 
   const filteredCatalogProducts = useMemo(() => {
-    const q = productSearch.trim().toLowerCase();
+    const q = productSearch.trim();
     return bidProducts.filter((p) => {
       if (!q) return true;
       return (
-        p.materialName.toLowerCase().includes(q) ||
-        p.stockNumber.toLowerCase().includes(q) ||
-        p.partNumber.toLowerCase().includes(q) ||
-        p.supplierCompany.toLowerCase().includes(q)
+        trIncludes(p.materialName, q) ||
+        trIncludes(p.stockNumber, q) ||
+        trIncludes(p.partNumber, q) ||
+        trIncludes(p.supplierCompany, q)
       );
     });
   }, [bidProducts, productSearch]);
@@ -357,9 +358,9 @@ export const SalesQuoteFormModal: React.FC<SalesQuoteFormModalProps> = ({
   }, [items]);
 
   const alreadyExistsInCompanies = useMemo(() => {
-    const trimmed = customerName.trim().toLowerCase();
+    const trimmed = customerName.trim();
     if (!trimmed) return false;
-    return companies.some((c) => c.name.trim().toLowerCase() === trimmed);
+    return companies.some((c) => trEquals(c.name, trimmed));
   }, [companies, customerName]);
 
   if (!open) return null;

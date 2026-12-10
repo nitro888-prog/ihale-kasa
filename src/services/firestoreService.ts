@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -30,16 +31,33 @@ import {
   summarizePricingItems,
 } from '../lib/tenderPricing';
 import {
+  advanceRecurringDueDate,
+} from '../lib/accountingUtils';
+import {
+  ACCOUNTING_ENTRY_CATEGORY_LABELS,
+  AccountingAccount,
+  AccountingAccountType,
   AccountingCheque,
   AccountingChequeDirection,
   AccountingChequeStatus,
   AccountingCompany,
   AccountingCompanyType,
   AccountingEntry,
+  AccountingEntryCategory,
   AccountingEntryType,
+  AccountingGoal,
+  AccountingGoalType,
   AccountingPaymentMethod,
   AccountingPaymentStatus,
+  AccountingRecurring,
+  AccountingRecurringDirection,
+  AccountingRecurringFrequency,
+  AccountingTransfer,
   ActorIdentity,
+  AuditLogAction,
+  AuditLogChange,
+  AuditLogEntityType,
+  AuditLogEntry,
   BidProduct,
   BOOTSTRAP_ADMIN_EMAIL,
   COMPANY_VAULT_CATEGORY_LABELS,
@@ -52,6 +70,7 @@ import {
   FULL_PERMISSIONS,
   isOwnRecord,
   isProjectManager,
+  PROCUREMENT_LABELS,
   Project,
   ProjectManagerEntry,
   ProjectStatus,
@@ -65,11 +84,14 @@ import {
   SalesQuoteItem,
   SalesQuoteStatus,
   SCHEMA_LIMITS,
+  STATUS_LABELS,
   TENDER_DOC_CATEGORY_LABELS,
+  TENDER_LOSS_REASON_LABELS,
   Tender,
   TenderChecklist,
   TenderDocCategory,
   TenderDocument,
+  TenderLossReason,
   SavedTenderAnalysis,
   TenderAnalysisMode,
   TenderPricingItem,
@@ -81,6 +103,7 @@ import {
   UserPermissions,
   UserRole,
   VatFinancingBasis,
+  WorkspaceMemberSummary,
   ZERO_PERMISSIONS,
 } from '../types/tender';
 
@@ -257,7 +280,7 @@ export async function ensureUserAuthorization(
             managerUids: nextManagers,
             updatedAt: serverTimestamp(),
           });
-          return {
+          const updatedBootstrap: UserAuthorization = {
             ...data,
             role: 'admin',
             status: 'active',
@@ -266,6 +289,8 @@ export async function ensureUserAuthorization(
             approvedBy: uid,
             managerUids: nextManagers,
           };
+          await safeSyncWorkspaceMemberCard(updatedBootstrap);
+          return updatedBootstrap;
         }
       } else if (data.status === 'pending' && emailLower) {
         const pendingInvitesSnap = await getDocs(
@@ -323,7 +348,7 @@ export async function ensureUserAuthorization(
             }
           }
 
-          return {
+          const claimedAuth: UserAuthorization = {
             ...data,
             displayName: nextDisplayName,
             department: nextDepartment,
@@ -335,6 +360,8 @@ export async function ensureUserAuthorization(
             approvedBy: invite.invitedBy,
             managerUids: managers,
           };
+          await safeSyncWorkspaceMemberCard(claimedAuth);
+          return claimedAuth;
         }
       }
 
@@ -355,6 +382,10 @@ export async function ensureUserAuthorization(
             markerErr instanceof Error ? markerErr.message : String(markerErr)
           );
         }
+      }
+
+      if (data.status === 'active' && data.workspaceOwnerId) {
+        await safeSyncWorkspaceMemberCard(data);
       }
 
       return data;
@@ -387,6 +418,7 @@ export async function ensureUserAuthorization(
           createdAt: serverTimestamp(),
         });
       }
+      await safeSyncWorkspaceMemberCard(payload);
       return payload;
     }
 
@@ -444,6 +476,7 @@ export async function ensureUserAuthorization(
           });
         }
 
+        await safeSyncWorkspaceMemberCard(userPayload);
         return userPayload;
       }
     }
@@ -647,6 +680,17 @@ export async function updateUserAuthorization(
         await deleteDoc(adminRef);
       }
     }
+    await upsertWorkspaceMemberSummary(
+      {
+        uid: targetUser.uid,
+        ownerId: nextWorkspaceOwnerId,
+        displayName: clampString(updates.displayName, 100),
+        department: clampString(updates.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
+        role: updates.role,
+        status: updates.status,
+      },
+      normalizedManagers
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -659,6 +703,15 @@ export async function deleteUserAuthorization(targetUid: string): Promise<void> 
     const adminSnap = await getDoc(adminRef);
     if (adminSnap.exists()) {
       await deleteDoc(adminRef);
+    }
+    const memberRef = doc(db, 'workspaceMembers', targetUid);
+    try {
+      const memberSnap = await getDoc(memberRef);
+      if (memberSnap.exists()) {
+        await deleteDoc(memberRef);
+      }
+    } catch {
+      // Directory cleanup is best-effort
     }
     await deleteDoc(doc(db, 'users', targetUid));
   } catch (error) {
@@ -862,6 +915,58 @@ export async function syncWorkspaceMemberIds(
       }
     }
 
+    const accAccountsSnap = await getDocs(
+      query(collection(db, 'accountingAccounts'), where('ownerId', '==', workspaceOwnerId))
+    );
+    for (const aDoc of accAccountsSnap.docs) {
+      const aExisting = (aDoc.data() as AccountingAccount).memberIds;
+      if (!sameStringArray(aExisting, normalizedMembers)) {
+        ops.push({
+          ref: aDoc.ref,
+          data: { memberIds: normalizedMembers, updatedAt: serverTimestamp() },
+        });
+      }
+    }
+
+    const accTransfersSnap = await getDocs(
+      query(collection(db, 'accountingTransfers'), where('ownerId', '==', workspaceOwnerId))
+    );
+    for (const tDoc of accTransfersSnap.docs) {
+      const tExisting = (tDoc.data() as AccountingTransfer).memberIds;
+      if (!sameStringArray(tExisting, normalizedMembers)) {
+        ops.push({
+          ref: tDoc.ref,
+          data: { memberIds: normalizedMembers, updatedAt: serverTimestamp() },
+        });
+      }
+    }
+
+    const accRecurringSnap = await getDocs(
+      query(collection(db, 'accountingRecurring'), where('ownerId', '==', workspaceOwnerId))
+    );
+    for (const recDoc of accRecurringSnap.docs) {
+      const recExisting = (recDoc.data() as AccountingRecurring).memberIds;
+      if (!sameStringArray(recExisting, normalizedMembers)) {
+        ops.push({
+          ref: recDoc.ref,
+          data: { memberIds: normalizedMembers, updatedAt: serverTimestamp() },
+        });
+      }
+    }
+
+    const accGoalsSnap = await getDocs(
+      query(collection(db, 'accountingGoals'), where('ownerId', '==', workspaceOwnerId))
+    );
+    for (const gDoc of accGoalsSnap.docs) {
+      const gExisting = (gDoc.data() as AccountingGoal).memberIds;
+      if (!sameStringArray(gExisting, normalizedMembers)) {
+        ops.push({
+          ref: gDoc.ref,
+          data: { memberIds: normalizedMembers, updatedAt: serverTimestamp() },
+        });
+      }
+    }
+
     const trashSnap = await getDocs(
       query(collection(db, 'recycleBin'), where('ownerId', '==', workspaceOwnerId))
     );
@@ -919,6 +1024,16 @@ export async function saveCompanyProfile(
     phone: clampString(input.phone, SCHEMA_LIMITS.PHONE_MAX),
     email: clampString(input.email, SCHEMA_LIMITS.EMAIL_MAX),
     defaultReminderDays: Math.max(0, Math.min(30, Number(input.defaultReminderDays) || 3)),
+    notificationEmails: clampString(
+      input.notificationEmails || '',
+      SCHEMA_LIMITS.NOTIFICATION_EMAILS_MAX
+    ),
+    whatsappPhone: clampString(input.whatsappPhone || '', SCHEMA_LIMITS.PHONE_MAX),
+    emailRemindersEnabled: Boolean(input.emailRemindersEnabled),
+    reminderLeadDays: Math.max(
+      0,
+      Math.min(30, Number(input.reminderLeadDays ?? input.defaultReminderDays ?? 3) || 0)
+    ),
     memberIds: buildMemberIds(workspaceOwnerId, memberIds),
     updatedAt: serverTimestamp(),
   };
@@ -979,7 +1094,9 @@ export async function createTender(
 ): Promise<string> {
   const tenderId = makeSafeId('ih');
   const path = `tenders/${tenderId}`;
-  const payload = {
+  const members = buildMemberIds(workspaceOwnerId, memberIds);
+  const resolvedActor = resolveActor(actor);
+  const payload: Record<string, unknown> = {
     ownerId: workspaceOwnerId,
     trackingCode: clampString(input.trackingCode, SCHEMA_LIMITS.TRACKING_CODE_MAX),
     ikn: clampString(input.ikn, SCHEMA_LIMITS.IKN_MAX),
@@ -995,7 +1112,13 @@ export async function createTender(
     status: input.status,
     notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
     checklist: input.checklist || { ...DEFAULT_CHECKLIST },
-    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
+    winnerCompany: clampString(input.winnerCompany || '', SCHEMA_LIMITS.WINNER_COMPANY_MAX),
+    winningPrice: Math.max(0, Number(input.winningPrice) || 0),
+    winningCurrency: input.winningCurrency || '',
+    lossReason: input.lossReason || '',
+    lossDetail: clampString(input.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX),
+    resultDate: input.resultDate || '',
+    memberIds: members,
     ...buildCreatorFields(actor),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1003,6 +1126,31 @@ export async function createTender(
 
   try {
     await setDoc(doc(db, 'tenders', tenderId), payload);
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId,
+      entityType: 'tender',
+      entityId: tenderId,
+      entityTitle: clampString(`${input.trackingCode} · ${input.title}`, 200),
+      action: 'create',
+      summary: `${resolvedActor.displayName} tarafından "${clampString(input.title, 120)}" ihalesi oluşturuldu.`,
+      changes: [
+        {
+          field: 'status',
+          label: 'İlk Durum',
+          oldValue: '-',
+          newValue: STATUS_LABELS[input.status] || input.status,
+        },
+        {
+          field: 'tenderDate',
+          label: 'İhale Tarihi',
+          oldValue: '-',
+          newValue: `${input.tenderDate} ${input.tenderTime || '10:00'}`,
+        },
+      ],
+      actor: resolvedActor,
+      memberIds: members,
+    });
     return tenderId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1016,6 +1164,9 @@ export async function updateTender(
     currentUid?: string;
     workspaceOwnerId?: string;
     canSyncProducts?: boolean;
+    actor?: ActorIdentity;
+    previousTender?: Tender;
+    memberIds?: string[];
   }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
@@ -1047,11 +1198,25 @@ export async function updateTender(
   if (input.notes !== undefined)
     updateData.notes = clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX);
   if (input.checklist !== undefined) updateData.checklist = input.checklist;
+  if (input.winnerCompany !== undefined)
+    updateData.winnerCompany = clampString(
+      input.winnerCompany,
+      SCHEMA_LIMITS.WINNER_COMPANY_MAX
+    );
+  if (input.winningPrice !== undefined)
+    updateData.winningPrice = Math.max(0, Number(input.winningPrice) || 0);
+  if (input.winningCurrency !== undefined)
+    updateData.winningCurrency = input.winningCurrency || '';
+  if (input.lossReason !== undefined) updateData.lossReason = input.lossReason || '';
+  if (input.lossDetail !== undefined)
+    updateData.lossDetail = clampString(input.lossDetail, SCHEMA_LIMITS.LOSS_DETAIL_MAX);
+  if (input.resultDate !== undefined) updateData.resultDate = input.resultDate || '';
 
   try {
     await updateDoc(doc(db, 'tenders', tenderId), updateData);
     const activeUid = options?.currentUid || auth.currentUser?.uid;
-    const ownerId = options?.workspaceOwnerId || activeUid;
+    const ownerId =
+      options?.workspaceOwnerId || options?.previousTender?.ownerId || activeUid;
     const allowProductSync = options?.canSyncProducts ?? true;
 
     if (input.trackingCode !== undefined && activeUid && ownerId && allowProductSync) {
@@ -1077,6 +1242,115 @@ export async function updateTender(
         await batch.commit();
       }
     }
+
+    if (ownerId) {
+      const resolvedActor = resolveActor(options?.actor);
+      const changes = computeTenderChanges(options?.previousTender || null, input);
+      if (changes.length > 0 || !options?.previousTender) {
+        const statusChanged = changes.some((c) => c.field === 'status');
+        const nextTitle =
+          input.title || options?.previousTender?.title || 'İhale Kaydı';
+        const nextCode =
+          input.trackingCode || options?.previousTender?.trackingCode || '';
+        await safeRecordAuditLog({
+          ownerId,
+          tenderId,
+          entityType: 'tender',
+          entityId: tenderId,
+          entityTitle: clampString(
+            nextCode ? `${nextCode} · ${nextTitle}` : nextTitle,
+            200
+          ),
+          action: statusChanged ? 'status_change' : 'update',
+          summary: `${resolvedActor.displayName} tarafından ${
+            changes.length > 0
+              ? `${changes.map((c) => c.label).slice(0, 3).join(', ')} güncellendi`
+              : 'ihale bilgileri güncellendi'
+          }.`,
+          changes,
+          actor: resolvedActor,
+          memberIds: options?.memberIds || options?.previousTender?.memberIds,
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface TenderOutcomeInput {
+  status: TenderStatus;
+  winnerCompany?: string;
+  winningPrice?: number;
+  winningCurrency?: CurrencyCode | '';
+  lossReason?: TenderLossReason | '';
+  lossDetail?: string;
+  resultDate?: string;
+}
+
+export async function updateTenderOutcome(
+  tenderId: string,
+  workspaceOwnerId: string,
+  outcome: TenderOutcomeInput,
+  options?: {
+    actor?: ActorIdentity;
+    previousTender?: Tender;
+    memberIds?: string[];
+  }
+): Promise<void> {
+  const path = `tenders/${tenderId}`;
+  const isLost = outcome.status === 'kaybedildi';
+  const payload: Record<string, unknown> = {
+    status: outcome.status,
+    winnerCompany: isLost
+      ? clampString(outcome.winnerCompany || '', SCHEMA_LIMITS.WINNER_COMPANY_MAX)
+      : '',
+    winningPrice: isLost ? Math.max(0, Number(outcome.winningPrice) || 0) : 0,
+    winningCurrency: isLost ? outcome.winningCurrency || '' : '',
+    lossReason: isLost ? outcome.lossReason || '' : '',
+    lossDetail: isLost
+      ? clampString(outcome.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX)
+      : '',
+    resultDate: outcome.resultDate || getTodayDateStr(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'tenders', tenderId), payload);
+    const resolvedActor = resolveActor(options?.actor);
+    const prev = options?.previousTender || null;
+    const changes = computeTenderChanges(prev, {
+      status: outcome.status,
+      winnerCompany: payload.winnerCompany as string,
+      winningPrice: payload.winningPrice as number,
+      winningCurrency: payload.winningCurrency as CurrencyCode,
+      lossReason: payload.lossReason as TenderLossReason | '',
+      lossDetail: payload.lossDetail as string,
+      resultDate: payload.resultDate as string,
+    });
+    const nextTitle = prev?.title || 'İhale Kaydı';
+    const nextCode = prev?.trackingCode || '';
+    const statusLabel = STATUS_LABELS[outcome.status] || outcome.status;
+    const summaryText =
+      isLost && outcome.winnerCompany
+        ? `${resolvedActor.displayName} sonucu "${statusLabel}" olarak işledi (Kazanan: ${outcome.winnerCompany}).`
+        : `${resolvedActor.displayName} ihale sonucunu "${statusLabel}" olarak güncelledi.`;
+
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId,
+      entityType: 'tender',
+      entityId: tenderId,
+      entityTitle: clampString(
+        nextCode ? `${nextCode} · ${nextTitle}` : nextTitle,
+        200
+      ),
+      action: 'status_change',
+      summary: summaryText,
+      changes,
+      actor: resolvedActor,
+      memberIds: options?.memberIds || prev?.memberIds,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1084,7 +1358,13 @@ export async function updateTender(
 
 export async function updateTenderChecklist(
   tenderId: string,
-  checklist: TenderChecklist
+  checklist: TenderChecklist,
+  options?: {
+    workspaceOwnerId?: string;
+    previousTender?: Tender;
+    actor?: ActorIdentity;
+    memberIds?: string[];
+  }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
   try {
@@ -1092,6 +1372,33 @@ export async function updateTenderChecklist(
       checklist,
       updatedAt: serverTimestamp(),
     });
+    const ownerId =
+      options?.workspaceOwnerId || options?.previousTender?.ownerId || '';
+    if (ownerId) {
+      const resolvedActor = resolveActor(options?.actor);
+      const changes = computeTenderChanges(options?.previousTender || null, {
+        checklist,
+      });
+      if (changes.length > 0) {
+        const nextTitle = options?.previousTender?.title || 'İhale Kaydı';
+        const nextCode = options?.previousTender?.trackingCode || '';
+        await safeRecordAuditLog({
+          ownerId,
+          tenderId,
+          entityType: 'tender',
+          entityId: tenderId,
+          entityTitle: clampString(
+            nextCode ? `${nextCode} · ${nextTitle}` : nextTitle,
+            200
+          ),
+          action: 'checklist',
+          summary: `${resolvedActor.displayName} ihale kontrol listesini güncelledi.`,
+          changes,
+          actor: resolvedActor,
+          memberIds: options?.memberIds || options?.previousTender?.memberIds,
+        });
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1099,7 +1406,13 @@ export async function updateTenderChecklist(
 
 export async function updateTenderStatus(
   tenderId: string,
-  status: TenderStatus
+  status: TenderStatus,
+  options?: {
+    workspaceOwnerId?: string;
+    previousTender?: Tender;
+    actor?: ActorIdentity;
+    memberIds?: string[];
+  }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
   try {
@@ -1107,6 +1420,29 @@ export async function updateTenderStatus(
       status,
       updatedAt: serverTimestamp(),
     });
+    const ownerId =
+      options?.workspaceOwnerId || options?.previousTender?.ownerId || '';
+    if (ownerId) {
+      const resolvedActor = resolveActor(options?.actor);
+      const changes = computeTenderChanges(options?.previousTender || null, { status });
+      const nextTitle = options?.previousTender?.title || 'İhale Kaydı';
+      const nextCode = options?.previousTender?.trackingCode || '';
+      await safeRecordAuditLog({
+        ownerId,
+        tenderId,
+        entityType: 'tender',
+        entityId: tenderId,
+        entityTitle: clampString(
+          nextCode ? `${nextCode} · ${nextTitle}` : nextTitle,
+          200
+        ),
+        action: 'status_change',
+        summary: `${resolvedActor.displayName} durumu "${STATUS_LABELS[status] || status}" olarak değiştirdi.`,
+        changes,
+        actor: resolvedActor,
+        memberIds: options?.memberIds || options?.previousTender?.memberIds,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1220,6 +1556,25 @@ export async function deleteTender(
     });
 
     await deleteDoc(doc(db, 'tenders', tenderId));
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId,
+      entityType: 'tender',
+      entityId: tenderId,
+      entityTitle: clampString(`${tender.trackingCode} · ${tender.title}`, 200),
+      action: 'delete',
+      summary: `${actor.displayName} tarafından "${clampString(tender.title, 120)}" ihalesi geri dönüşüm kutusuna taşındı.`,
+      changes: [
+        {
+          field: 'status',
+          label: 'Son Durum',
+          oldValue: STATUS_LABELS[tender.status] || tender.status,
+          newValue: 'Geri Dönüşüm Kutusu',
+        },
+      ],
+      actor,
+      memberIds: members,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docsPath);
   }
@@ -1306,6 +1661,28 @@ export async function uploadTenderDocument(
       });
     });
     await batch.commit();
+    const resolvedActor = resolveActor(actor);
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId,
+      entityType: 'tender_document',
+      entityId: docId,
+      entityTitle: clampString(file.name, 200) || 'Belge',
+      action: 'doc_upload',
+      summary: `${resolvedActor.displayName} tarafından "${clampString(file.name, 100)}" (${
+        TENDER_DOC_CATEGORY_LABELS[category] || category
+      }) yüklendi.`,
+      changes: [
+        {
+          field: 'category',
+          label: 'Belge Kategorisi',
+          oldValue: '-',
+          newValue: TENDER_DOC_CATEGORY_LABELS[category] || category,
+        },
+      ],
+      actor: resolvedActor,
+      memberIds: members,
+    });
     return docId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1315,7 +1692,13 @@ export async function uploadTenderDocument(
 export async function toggleTenderDocVerified(
   tenderId: string,
   docId: string,
-  verified: boolean
+  verified: boolean,
+  options?: {
+    workspaceOwnerId?: string;
+    docName?: string;
+    actor?: ActorIdentity;
+    memberIds?: string[];
+  }
 ): Promise<void> {
   const path = `tenders/${tenderId}/documents/${docId}`;
   try {
@@ -1323,6 +1706,31 @@ export async function toggleTenderDocVerified(
       verified,
       updatedAt: serverTimestamp(),
     });
+    if (options?.workspaceOwnerId) {
+      const resolvedActor = resolveActor(options.actor);
+      const docLabel = options.docName || 'İhale Dokümanı';
+      await safeRecordAuditLog({
+        ownerId: options.workspaceOwnerId,
+        tenderId,
+        entityType: 'tender_document',
+        entityId: docId,
+        entityTitle: clampString(docLabel, 200),
+        action: 'doc_verify',
+        summary: `${resolvedActor.displayName} tarafından "${clampString(docLabel, 100)}" ${
+          verified ? 'onaylandı' : 'onayı kaldırıldı'
+        }.`,
+        changes: [
+          {
+            field: 'verified',
+            label: 'Doğrulama Durumu',
+            oldValue: verified ? 'Onaysız' : 'Onaylı',
+            newValue: verified ? 'Onaylı' : 'Onaysız',
+          },
+        ],
+        actor: resolvedActor,
+        memberIds: options.memberIds,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1414,6 +1822,25 @@ export async function deleteTenderDocument(
     }
 
     await deleteDoc(doc(db, 'tenders', tenderId, 'documents', docMeta.id));
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId,
+      entityType: 'tender_document',
+      entityId: docMeta.id,
+      entityTitle: clampString(docMeta.name, 200) || 'İhale Dokümanı',
+      action: 'doc_delete',
+      summary: `${actor.displayName} tarafından "${clampString(docMeta.name, 100)}" dokümanı silindi.`,
+      changes: [
+        {
+          field: 'name',
+          label: 'Silinen Doküman',
+          oldValue: clampString(docMeta.name, 240),
+          newValue: 'Geri Dönüşüm Kutusu',
+        },
+      ],
+      actor,
+      memberIds: members,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1530,6 +1957,24 @@ export async function uploadCompanyVaultDocument(
     return docId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCompanyVaultExpiry(
+  docId: string,
+  expiryDate: string
+): Promise<void> {
+  const path = `companyVault/${docId}`;
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test((expiryDate || '').trim())
+    ? expiryDate.trim()
+    : '';
+  try {
+    await updateDoc(doc(db, 'companyVault', docId), {
+      expiryDate: cleanDate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2043,6 +2488,19 @@ export function subscribeAccountingEntries(
   );
 }
 
+export function sanitizeAccountingCategory(
+  category?: string,
+  entryType?: AccountingEntryType
+): AccountingEntryCategory {
+  if (category && category in ACCOUNTING_ENTRY_CATEGORY_LABELS) {
+    return category as AccountingEntryCategory;
+  }
+  if (entryType === 'satis_faturasi' || entryType === 'tahsilat') return 'satis_hakedis';
+  if (entryType === 'alis_faturasi') return 'mal_alimi';
+  if (entryType === 'gider') return 'ofis_genel';
+  return 'diger';
+}
+
 export async function createAccountingEntry(
   workspaceOwnerId: string,
   input: AccountingEntryInput,
@@ -2062,6 +2520,9 @@ export async function createAccountingEntry(
   const payload = {
     ownerId: workspaceOwnerId,
     entryType: input.entryType,
+    category: sanitizeAccountingCategory(input.category, input.entryType),
+    accountId: normalizeOptionalDocId(input.accountId),
+    accountName: clampString(input.accountName || '', SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
     companyId: clampString(input.companyId, 128),
     companyName:
       clampString(input.companyName, SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) || 'Firma',
@@ -2118,6 +2579,9 @@ export async function updateAccountingEntry(
 
   const payload = {
     entryType: input.entryType,
+    category: sanitizeAccountingCategory(input.category, input.entryType),
+    accountId: normalizeOptionalDocId(input.accountId),
+    accountName: clampString(input.accountName || '', SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
     companyId: clampString(input.companyId, 128),
     companyName:
       clampString(input.companyName, SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) || 'Firma',
@@ -2159,16 +2623,22 @@ export async function updateAccountingEntryPayment(
   entryId: string,
   paymentStatus: AccountingPaymentStatus,
   paidAmount: number,
-  paymentMethod: AccountingPaymentMethod
+  paymentMethod: AccountingPaymentMethod,
+  account?: { accountId?: string; accountName?: string }
 ): Promise<void> {
   const path = `accountingEntries/${entryId}`;
+  const patch: Record<string, unknown> = {
+    paymentStatus,
+    paidAmount: Math.max(0, Number(paidAmount) || 0),
+    paymentMethod,
+    updatedAt: serverTimestamp(),
+  };
+  if (account) {
+    patch.accountId = normalizeOptionalDocId(account.accountId);
+    patch.accountName = clampString(account.accountName || '', SCHEMA_LIMITS.ACCOUNT_NAME_MAX);
+  }
   try {
-    await updateDoc(doc(db, 'accountingEntries', entryId), {
-      paymentStatus,
-      paidAmount: Math.max(0, Number(paidAmount) || 0),
-      paymentMethod,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'accountingEntries', entryId), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2213,6 +2683,9 @@ export async function deleteAccountingEntry(
       deletedAt: serverTimestamp(),
       payload: {
         entryType: entry.entryType,
+        category: entry.category || '',
+        accountId: entry.accountId || '',
+        accountName: entry.accountName || '',
         companyId: entry.companyId || '',
         companyName: entry.companyName,
         invoiceNo: entry.invoiceNo || '',
@@ -2444,6 +2917,737 @@ export async function deleteAccountingCheque(
     });
 
     await deleteDoc(doc(db, 'accountingCheques', cheque.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// 5D-2. Ön Muhasebe — Kasa, Banka, Kredi Kartı & POS Hesapları (Accounting Accounts)
+export type AccountingAccountInput = Omit<
+  AccountingAccount,
+  | 'id'
+  | 'ownerId'
+  | 'memberIds'
+  | 'createdBy'
+  | 'createdByEmail'
+  | 'createdByName'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+
+export function subscribeAccountingAccounts(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (items: AccountingAccount[]) => void
+) {
+  const path = 'accountingAccounts';
+  const q = query(
+    collection(db, 'accountingAccounts'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AccountingAccount[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AccountingAccount, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => {
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.name.localeCompare(b.name, 'tr');
+      });
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAccountingAccount(
+  workspaceOwnerId: string,
+  input: AccountingAccountInput,
+  memberIds?: string[],
+  actor?: ActorIdentity
+): Promise<string> {
+  const accountId = makeSafeId('hes');
+  const path = `accountingAccounts/${accountId}`;
+  const openingBalance = Number(input.openingBalance) || 0;
+  const payload = {
+    ownerId: workspaceOwnerId,
+    name: clampString(input.name, SCHEMA_LIMITS.ACCOUNT_NAME_MAX) || 'Ana Kasa',
+    accountType: input.accountType,
+    currency: input.currency,
+    openingBalance,
+    creditLimit: Math.max(0, Number(input.creditLimit) || 0),
+    bankName: clampString(input.bankName, SCHEMA_LIMITS.BANK_NAME_MAX),
+    iban: clampString(input.iban, SCHEMA_LIMITS.IBAN_MAX),
+    isDefault: Boolean(input.isDefault),
+    lastCountedBalance: Number(input.lastCountedBalance ?? openingBalance) || 0,
+    lastCountedAt: clampString(input.lastCountedAt, 10),
+    lastCountDiff: Number(input.lastCountDiff) || 0,
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
+    ...buildCreatorFields(actor),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accountingAccounts', accountId), payload);
+    return accountId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAccountingAccount(
+  accountId: string,
+  input: AccountingAccountInput
+): Promise<void> {
+  const path = `accountingAccounts/${accountId}`;
+  const payload = {
+    name: clampString(input.name, SCHEMA_LIMITS.ACCOUNT_NAME_MAX) || 'Hesap',
+    accountType: input.accountType,
+    currency: input.currency,
+    openingBalance: Number(input.openingBalance) || 0,
+    creditLimit: Math.max(0, Number(input.creditLimit) || 0),
+    bankName: clampString(input.bankName, SCHEMA_LIMITS.BANK_NAME_MAX),
+    iban: clampString(input.iban, SCHEMA_LIMITS.IBAN_MAX),
+    isDefault: Boolean(input.isDefault),
+    lastCountedBalance: Number(input.lastCountedBalance) || 0,
+    lastCountedAt: clampString(input.lastCountedAt, 10),
+    lastCountDiff: Number(input.lastCountDiff) || 0,
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'accountingAccounts', accountId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reconcileAccountingAccount(
+  accountId: string,
+  countedBalance: number,
+  expectedBalance: number,
+  reconcileDate: string,
+  notes?: string
+): Promise<void> {
+  const path = `accountingAccounts/${accountId}`;
+  const diff = Number((countedBalance - expectedBalance).toFixed(2));
+  const patch: Record<string, unknown> = {
+    lastCountedBalance: Number(countedBalance) || 0,
+    lastCountedAt: clampString(reconcileDate, 10) || getTodayDateStr(),
+    lastCountDiff: diff,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof notes === 'string') {
+    patch.notes = clampString(notes, SCHEMA_LIMITS.NOTES_MAX);
+  }
+  try {
+    await updateDoc(doc(db, 'accountingAccounts', accountId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAccountingAccount(
+  currentUid: string,
+  workspaceOwnerId: string,
+  account: AccountingAccount,
+  options?: { actor?: ActorIdentity; memberIds?: string[] }
+): Promise<void> {
+  if (!isOwnRecord(account, currentUid)) {
+    throw new Error('Başka bir kullanıcı tarafından oluşturulan hesap kartı silinemez.');
+  }
+
+  const path = `accountingAccounts/${account.id}`;
+  const actor = resolveActor(options?.actor);
+  const members = buildMemberIds(workspaceOwnerId, options?.memberIds || account.memberIds);
+
+  try {
+    const trashId = makeSafeId('tr');
+    await setDoc(doc(db, 'recycleBin', trashId), {
+      ownerId: workspaceOwnerId,
+      entityType: 'accounting_account',
+      originalId: account.id,
+      parentTenderId: '',
+      parentTenderCode: '',
+      title: clampString(account.name, 200) || 'Kasa / Banka Hesabı',
+      subtitle: clampString(`${account.accountType} · ${account.currency}`, 200),
+      createdBy: actor.uid,
+      createdByEmail: clampString(account.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdByName: clampString(account.createdByName || actor.displayName, 100),
+      deletedBy: actor.uid,
+      deletedByEmail: actor.email,
+      deletedByName: actor.displayName,
+      deletedAt: serverTimestamp(),
+      payload: {
+        name: account.name,
+        accountType: account.accountType,
+        currency: account.currency,
+        openingBalance: account.openingBalance || 0,
+        creditLimit: account.creditLimit || 0,
+        bankName: account.bankName || '',
+        iban: account.iban || '',
+        isDefault: Boolean(account.isDefault),
+        lastCountedBalance: account.lastCountedBalance || 0,
+        lastCountedAt: account.lastCountedAt || '',
+        lastCountDiff: account.lastCountDiff || 0,
+        notes: account.notes || '',
+      },
+      chunkCount: 0,
+      memberIds: members,
+    });
+
+    await deleteDoc(doc(db, 'accountingAccounts', account.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// 5D-3. Ön Muhasebe — Hesaplar Arası Virman (Accounting Transfers)
+export type AccountingTransferInput = Omit<
+  AccountingTransfer,
+  | 'id'
+  | 'ownerId'
+  | 'memberIds'
+  | 'createdBy'
+  | 'createdByEmail'
+  | 'createdByName'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+
+export function subscribeAccountingTransfers(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (items: AccountingTransfer[]) => void
+) {
+  const path = 'accountingTransfers';
+  const q = query(
+    collection(db, 'accountingTransfers'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AccountingTransfer[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AccountingTransfer, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => (b.transferDate || '').localeCompare(a.transferDate || ''));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAccountingTransfer(
+  workspaceOwnerId: string,
+  input: AccountingTransferInput,
+  memberIds?: string[],
+  actor?: ActorIdentity
+): Promise<string> {
+  const transferId = makeSafeId('vrm');
+  const path = `accountingTransfers/${transferId}`;
+  const fromId = normalizeOptionalDocId(input.fromAccountId);
+  const toId = normalizeOptionalDocId(input.toAccountId);
+  if (!fromId || !toId || fromId === toId) {
+    throw new Error('Virman için kaynak ve hedef hesaplar farklı ve geçerli olmalıdır.');
+  }
+  const amount = Math.max(0.01, Number(input.amount) || 0);
+  const feeAmount = Math.max(0, Number(input.feeAmount) || 0);
+
+  const payload = {
+    ownerId: workspaceOwnerId,
+    fromAccountId: fromId,
+    fromAccountName: clampString(input.fromAccountName, SCHEMA_LIMITS.ACCOUNT_NAME_MAX) || 'Kaynak',
+    toAccountId: toId,
+    toAccountName: clampString(input.toAccountName, SCHEMA_LIMITS.ACCOUNT_NAME_MAX) || 'Hedef',
+    amount,
+    feeAmount,
+    currency: input.currency,
+    transferDate: clampString(input.transferDate, 10) || getTodayDateStr(),
+    description: clampString(input.description, 200),
+    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
+    ...buildCreatorFields(actor),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accountingTransfers', transferId), payload);
+    return transferId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAccountingTransfer(
+  currentUid: string,
+  workspaceOwnerId: string,
+  transfer: AccountingTransfer,
+  options?: { actor?: ActorIdentity; memberIds?: string[] }
+): Promise<void> {
+  if (!isOwnRecord(transfer, currentUid)) {
+    throw new Error('Başka bir kullanıcı tarafından oluşturulan virman kaydı silinemez.');
+  }
+
+  const path = `accountingTransfers/${transfer.id}`;
+  const actor = resolveActor(options?.actor);
+  const members = buildMemberIds(workspaceOwnerId, options?.memberIds || transfer.memberIds);
+
+  try {
+    const trashId = makeSafeId('tr');
+    await setDoc(doc(db, 'recycleBin', trashId), {
+      ownerId: workspaceOwnerId,
+      entityType: 'accounting_transfer',
+      originalId: transfer.id,
+      parentTenderId: '',
+      parentTenderCode: '',
+      title: clampString(`${transfer.fromAccountName} → ${transfer.toAccountName}`, 200) || 'Virman',
+      subtitle: clampString(`${transfer.amount} ${transfer.currency} · ${transfer.transferDate}`, 200),
+      createdBy: actor.uid,
+      createdByEmail: clampString(transfer.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdByName: clampString(transfer.createdByName || actor.displayName, 100),
+      deletedBy: actor.uid,
+      deletedByEmail: actor.email,
+      deletedByName: actor.displayName,
+      deletedAt: serverTimestamp(),
+      payload: {
+        fromAccountId: transfer.fromAccountId,
+        fromAccountName: transfer.fromAccountName,
+        toAccountId: transfer.toAccountId,
+        toAccountName: transfer.toAccountName,
+        amount: transfer.amount,
+        feeAmount: transfer.feeAmount || 0,
+        currency: transfer.currency,
+        transferDate: transfer.transferDate,
+        description: transfer.description || '',
+      },
+      chunkCount: 0,
+      memberIds: members,
+    });
+
+    await deleteDoc(doc(db, 'accountingTransfers', transfer.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// 5D-4. Ön Muhasebe — Düzenli Giderler, Gelirler & Taksitler (Accounting Recurring)
+export type AccountingRecurringInput = Omit<
+  AccountingRecurring,
+  | 'id'
+  | 'ownerId'
+  | 'memberIds'
+  | 'createdBy'
+  | 'createdByEmail'
+  | 'createdByName'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+
+export function subscribeAccountingRecurring(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (items: AccountingRecurring[]) => void
+) {
+  const path = 'accountingRecurring';
+  const q = query(
+    collection(db, 'accountingRecurring'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AccountingRecurring[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AccountingRecurring, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => (a.nextDueDate || '').localeCompare(b.nextDueDate || ''));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAccountingRecurring(
+  workspaceOwnerId: string,
+  input: AccountingRecurringInput,
+  memberIds?: string[],
+  actor?: ActorIdentity
+): Promise<string> {
+  const recurringId = makeSafeId('dzn');
+  const path = `accountingRecurring/${recurringId}`;
+  const payload = {
+    ownerId: workspaceOwnerId,
+    direction: input.direction,
+    title: clampString(input.title, SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Düzenli İşlem',
+    category: sanitizeAccountingCategory(input.category),
+    companyId: normalizeOptionalDocId(input.companyId),
+    companyName:
+      clampString(input.companyName, SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) || 'Genel Kurum / Firma',
+    accountId: normalizeOptionalDocId(input.accountId),
+    accountName: clampString(input.accountName, SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
+    amount: Math.max(0, Number(input.amount) || 0),
+    vatRate: Math.max(0, Math.min(100, Number(input.vatRate) || 0)),
+    currency: input.currency,
+    frequency: input.frequency,
+    nextDueDate: clampString(input.nextDueDate, 10) || getTodayDateStr(),
+    lastPaidDate: clampString(input.lastPaidDate, 10),
+    remainingInstallments: Math.max(0, Math.floor(Number(input.remainingInstallments) || 0)),
+    paymentMethod: input.paymentMethod,
+    isActive: Boolean(input.isActive),
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
+    ...buildCreatorFields(actor),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accountingRecurring', recurringId), payload);
+    return recurringId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAccountingRecurring(
+  recurringId: string,
+  input: AccountingRecurringInput
+): Promise<void> {
+  const path = `accountingRecurring/${recurringId}`;
+  const payload = {
+    direction: input.direction,
+    title: clampString(input.title, SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Düzenli İşlem',
+    category: sanitizeAccountingCategory(input.category),
+    companyId: normalizeOptionalDocId(input.companyId),
+    companyName:
+      clampString(input.companyName, SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) || 'Genel Kurum / Firma',
+    accountId: normalizeOptionalDocId(input.accountId),
+    accountName: clampString(input.accountName, SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
+    amount: Math.max(0, Number(input.amount) || 0),
+    vatRate: Math.max(0, Math.min(100, Number(input.vatRate) || 0)),
+    currency: input.currency,
+    frequency: input.frequency,
+    nextDueDate: clampString(input.nextDueDate, 10) || getTodayDateStr(),
+    lastPaidDate: clampString(input.lastPaidDate, 10),
+    remainingInstallments: Math.max(0, Math.floor(Number(input.remainingInstallments) || 0)),
+    paymentMethod: input.paymentMethod,
+    isActive: Boolean(input.isActive),
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'accountingRecurring', recurringId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function processAccountingRecurringPayment(
+  workspaceOwnerId: string,
+  recurring: AccountingRecurring,
+  paidDate: string,
+  overrideAccount?: { accountId?: string; accountName?: string },
+  memberIds?: string[],
+  actor?: ActorIdentity
+): Promise<string> {
+  const vatRate = Math.max(0, Math.min(100, Number(recurring.vatRate) || 0));
+  const totalAmount = Math.max(0, Number(recurring.amount) || 0);
+  const subtotalAmount =
+    vatRate > 0 ? Number((totalAmount / (1 + vatRate / 100)).toFixed(2)) : totalAmount;
+  const vatAmount = Number((totalAmount - subtotalAmount).toFixed(2));
+  const resolvedAccountId = overrideAccount?.accountId ?? recurring.accountId ?? '';
+  const resolvedAccountName = overrideAccount?.accountName ?? recurring.accountName ?? '';
+
+  const entryId = await createAccountingEntry(
+    workspaceOwnerId,
+    {
+      entryType: recurring.direction === 'gelir' ? 'tahsilat' : 'gider',
+      category: recurring.category,
+      accountId: resolvedAccountId,
+      accountName: resolvedAccountName,
+      companyId: recurring.companyId || '',
+      companyName: recurring.companyName || 'Genel Kurum / Firma',
+      invoiceNo: '',
+      title: recurring.title,
+      stockNumber: '',
+      partNumber: '',
+      quantity: 1,
+      unit: 'Dönem',
+      unitPrice: subtotalAmount,
+      vatRate,
+      subtotalAmount,
+      vatAmount,
+      totalAmount,
+      paidAmount: totalAmount,
+      currency: recurring.currency,
+      entryDate: paidDate || getTodayDateStr(),
+      dueDate: recurring.nextDueDate,
+      paymentMethod: recurring.paymentMethod,
+      paymentStatus: 'odendi',
+      tenderId: '',
+      tenderTrackingCode: '',
+      notes: recurring.notes
+        ? `${recurring.notes}\n(Düzenli plandan otomatik işlendi)`
+        : 'Düzenli plandan otomatik işlendi',
+    },
+    memberIds,
+    actor
+  );
+
+  const nextRemaining =
+    recurring.remainingInstallments > 0 ? recurring.remainingInstallments - 1 : 0;
+  const shouldRemainActive =
+    recurring.remainingInstallments === 0 ? recurring.isActive : nextRemaining > 0;
+  const nextDue = advanceRecurringDueDate(recurring.nextDueDate, recurring.frequency);
+
+  await updateAccountingRecurring(recurring.id, {
+    direction: recurring.direction,
+    title: recurring.title,
+    category: recurring.category,
+    companyId: recurring.companyId,
+    companyName: recurring.companyName,
+    accountId: resolvedAccountId,
+    accountName: resolvedAccountName,
+    amount: recurring.amount,
+    vatRate: recurring.vatRate,
+    currency: recurring.currency,
+    frequency: recurring.frequency,
+    nextDueDate: nextDue,
+    lastPaidDate: paidDate || getTodayDateStr(),
+    remainingInstallments: nextRemaining,
+    paymentMethod: recurring.paymentMethod,
+    isActive: shouldRemainActive,
+    notes: recurring.notes,
+  });
+
+  return entryId;
+}
+
+export async function deleteAccountingRecurring(
+  currentUid: string,
+  workspaceOwnerId: string,
+  recurring: AccountingRecurring,
+  options?: { actor?: ActorIdentity; memberIds?: string[] }
+): Promise<void> {
+  if (!isOwnRecord(recurring, currentUid)) {
+    throw new Error('Başka bir kullanıcı tarafından oluşturulan düzenli işlem planı silinemez.');
+  }
+
+  const path = `accountingRecurring/${recurring.id}`;
+  const actor = resolveActor(options?.actor);
+  const members = buildMemberIds(workspaceOwnerId, options?.memberIds || recurring.memberIds);
+
+  try {
+    const trashId = makeSafeId('tr');
+    await setDoc(doc(db, 'recycleBin', trashId), {
+      ownerId: workspaceOwnerId,
+      entityType: 'accounting_recurring',
+      originalId: recurring.id,
+      parentTenderId: '',
+      parentTenderCode: '',
+      title: clampString(recurring.title, 200) || 'Düzenli İşlem Planı',
+      subtitle: clampString(`${recurring.companyName} · ${recurring.amount} ${recurring.currency}`, 200),
+      createdBy: actor.uid,
+      createdByEmail: clampString(recurring.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdByName: clampString(recurring.createdByName || actor.displayName, 100),
+      deletedBy: actor.uid,
+      deletedByEmail: actor.email,
+      deletedByName: actor.displayName,
+      deletedAt: serverTimestamp(),
+      payload: {
+        direction: recurring.direction,
+        title: recurring.title,
+        category: recurring.category,
+        companyId: recurring.companyId || '',
+        companyName: recurring.companyName,
+        accountId: recurring.accountId || '',
+        accountName: recurring.accountName || '',
+        amount: recurring.amount,
+        vatRate: recurring.vatRate || 0,
+        currency: recurring.currency,
+        frequency: recurring.frequency,
+        nextDueDate: recurring.nextDueDate,
+        lastPaidDate: recurring.lastPaidDate || '',
+        remainingInstallments: recurring.remainingInstallments || 0,
+        paymentMethod: recurring.paymentMethod,
+        isActive: Boolean(recurring.isActive),
+        notes: recurring.notes || '',
+      },
+      chunkCount: 0,
+      memberIds: members,
+    });
+
+    await deleteDoc(doc(db, 'accountingRecurring', recurring.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// 5D-5. Ön Muhasebe — Aylık Bütçe Limitleri & Rezerv Hedefleri (Accounting Goals)
+export type AccountingGoalInput = Omit<
+  AccountingGoal,
+  | 'id'
+  | 'ownerId'
+  | 'memberIds'
+  | 'createdBy'
+  | 'createdByEmail'
+  | 'createdByName'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+
+export function subscribeAccountingGoals(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (items: AccountingGoal[]) => void
+) {
+  const path = 'accountingGoals';
+  const q = query(
+    collection(db, 'accountingGoals'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AccountingGoal[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AccountingGoal, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => a.title.localeCompare(b.title, 'tr'));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAccountingGoal(
+  workspaceOwnerId: string,
+  input: AccountingGoalInput,
+  memberIds?: string[],
+  actor?: ActorIdentity
+): Promise<string> {
+  const goalId = makeSafeId('hdf');
+  const path = `accountingGoals/${goalId}`;
+  const payload = {
+    ownerId: workspaceOwnerId,
+    goalType: input.goalType,
+    title: clampString(input.title, SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Bütçe / Hedef',
+    category: sanitizeAccountingCategory(input.category),
+    linkedAccountId: normalizeOptionalDocId(input.linkedAccountId),
+    targetAmount: Math.max(1, Number(input.targetAmount) || 1),
+    currentAmount: Math.max(0, Number(input.currentAmount) || 0),
+    currency: input.currency,
+    targetDate: clampString(input.targetDate, 10),
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
+    ...buildCreatorFields(actor),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accountingGoals', goalId), payload);
+    return goalId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAccountingGoal(
+  goalId: string,
+  input: AccountingGoalInput
+): Promise<void> {
+  const path = `accountingGoals/${goalId}`;
+  const payload = {
+    goalType: input.goalType,
+    title: clampString(input.title, SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Bütçe / Hedef',
+    category: sanitizeAccountingCategory(input.category),
+    linkedAccountId: normalizeOptionalDocId(input.linkedAccountId),
+    targetAmount: Math.max(1, Number(input.targetAmount) || 1),
+    currentAmount: Math.max(0, Number(input.currentAmount) || 0),
+    currency: input.currency,
+    targetDate: clampString(input.targetDate, 10),
+    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'accountingGoals', goalId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adjustAccountingGoalAmount(
+  goalId: string,
+  nextAmount: number
+): Promise<void> {
+  const path = `accountingGoals/${goalId}`;
+  try {
+    await updateDoc(doc(db, 'accountingGoals', goalId), {
+      currentAmount: Math.max(0, Number(nextAmount) || 0),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAccountingGoal(
+  currentUid: string,
+  workspaceOwnerId: string,
+  goal: AccountingGoal,
+  options?: { actor?: ActorIdentity; memberIds?: string[] }
+): Promise<void> {
+  if (!isOwnRecord(goal, currentUid)) {
+    throw new Error('Başka bir kullanıcı tarafından oluşturulan bütçe/hedef kaydı silinemez.');
+  }
+
+  const path = `accountingGoals/${goal.id}`;
+  const actor = resolveActor(options?.actor);
+  const members = buildMemberIds(workspaceOwnerId, options?.memberIds || goal.memberIds);
+
+  try {
+    const trashId = makeSafeId('tr');
+    await setDoc(doc(db, 'recycleBin', trashId), {
+      ownerId: workspaceOwnerId,
+      entityType: 'accounting_goal',
+      originalId: goal.id,
+      parentTenderId: '',
+      parentTenderCode: '',
+      title: clampString(goal.title, 200) || 'Bütçe / Hedef',
+      subtitle: clampString(`${goal.targetAmount} ${goal.currency}`, 200),
+      createdBy: actor.uid,
+      createdByEmail: clampString(goal.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdByName: clampString(goal.createdByName || actor.displayName, 100),
+      deletedBy: actor.uid,
+      deletedByEmail: actor.email,
+      deletedByName: actor.displayName,
+      deletedAt: serverTimestamp(),
+      payload: {
+        goalType: goal.goalType,
+        title: goal.title,
+        category: goal.category,
+        linkedAccountId: goal.linkedAccountId || '',
+        targetAmount: goal.targetAmount,
+        currentAmount: goal.currentAmount || 0,
+        currency: goal.currency,
+        targetDate: goal.targetDate || '',
+        notes: goal.notes || '',
+      },
+      chunkCount: 0,
+      memberIds: members,
+    });
+
+    await deleteDoc(doc(db, 'accountingGoals', goal.id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -4461,6 +5665,12 @@ export async function restoreRecycleBinItem(
       await setDoc(doc(db, 'accountingEntries', targetId), {
         ownerId: workspaceOwnerId,
         entryType: (p.entryType as AccountingEntryType) || 'alis_faturasi',
+        category: sanitizeAccountingCategory(
+          String(p.category || ''),
+          (p.entryType as AccountingEntryType) || 'alis_faturasi'
+        ),
+        accountId: normalizeOptionalDocId(String(p.accountId || '')),
+        accountName: clampString(String(p.accountName || ''), SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
         companyId: clampString(String(p.companyId || ''), 128),
         companyName:
           clampString(String(p.companyName || 'Firma'), SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) ||
@@ -4524,6 +5734,93 @@ export async function restoreRecycleBinItem(
         tenderTrackingCode: hasLinkedTender
           ? clampString(String(p.tenderTrackingCode || ''), SCHEMA_LIMITS.TRACKING_CODE_MAX)
           : '',
+        notes: clampString(String(p.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
+        memberIds: members,
+        ...creatorFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (item.entityType === 'accounting_account') {
+      const existingSnap = await getDoc(doc(db, 'accountingAccounts', item.originalId));
+      const targetId = existingSnap.exists() ? makeSafeId('hes') : item.originalId;
+      await setDoc(doc(db, 'accountingAccounts', targetId), {
+        ownerId: workspaceOwnerId,
+        name: clampString(String(p.name || item.title), SCHEMA_LIMITS.ACCOUNT_NAME_MAX) || 'Hesap',
+        accountType: (p.accountType as AccountingAccountType) || 'kasa',
+        currency: normalizeCurrencyCode(String(p.currency || 'TRY')),
+        openingBalance: Number(p.openingBalance) || 0,
+        creditLimit: Math.max(0, Number(p.creditLimit) || 0),
+        bankName: clampString(String(p.bankName || ''), SCHEMA_LIMITS.BANK_NAME_MAX),
+        iban: clampString(String(p.iban || ''), SCHEMA_LIMITS.IBAN_MAX),
+        isDefault: Boolean(p.isDefault),
+        lastCountedBalance: Number(p.lastCountedBalance) || 0,
+        lastCountedAt: clampString(String(p.lastCountedAt || ''), 10),
+        lastCountDiff: Number(p.lastCountDiff) || 0,
+        notes: clampString(String(p.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
+        memberIds: members,
+        ...creatorFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (item.entityType === 'accounting_transfer') {
+      const existingSnap = await getDoc(doc(db, 'accountingTransfers', item.originalId));
+      const targetId = existingSnap.exists() ? makeSafeId('vrm') : item.originalId;
+      await setDoc(doc(db, 'accountingTransfers', targetId), {
+        ownerId: workspaceOwnerId,
+        fromAccountId: normalizeOptionalDocId(String(p.fromAccountId || '')) || 'acc_from',
+        fromAccountName: clampString(String(p.fromAccountName || 'Kaynak'), SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
+        toAccountId: normalizeOptionalDocId(String(p.toAccountId || '')) || 'acc_to',
+        toAccountName: clampString(String(p.toAccountName || 'Hedef'), SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
+        amount: Math.max(0.01, Number(p.amount) || 1),
+        feeAmount: Math.max(0, Number(p.feeAmount) || 0),
+        currency: normalizeCurrencyCode(String(p.currency || 'TRY')),
+        transferDate: String(p.transferDate || getTodayDateStr()),
+        description: clampString(String(p.description || ''), 200),
+        memberIds: members,
+        ...creatorFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (item.entityType === 'accounting_recurring') {
+      const existingSnap = await getDoc(doc(db, 'accountingRecurring', item.originalId));
+      const targetId = existingSnap.exists() ? makeSafeId('dzn') : item.originalId;
+      await setDoc(doc(db, 'accountingRecurring', targetId), {
+        ownerId: workspaceOwnerId,
+        direction: (p.direction as AccountingRecurringDirection) || 'gider',
+        title: clampString(String(p.title || item.title), SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Düzenli Plan',
+        category: sanitizeAccountingCategory(String(p.category || '')),
+        companyId: normalizeOptionalDocId(String(p.companyId || '')),
+        companyName: clampString(String(p.companyName || 'Firma'), SCHEMA_LIMITS.SUPPLIER_COMPANY_MAX) || 'Firma',
+        accountId: normalizeOptionalDocId(String(p.accountId || '')),
+        accountName: clampString(String(p.accountName || ''), SCHEMA_LIMITS.ACCOUNT_NAME_MAX),
+        amount: Math.max(0, Number(p.amount) || 0),
+        vatRate: Math.max(0, Math.min(100, Number(p.vatRate) || 0)),
+        currency: normalizeCurrencyCode(String(p.currency || 'TRY')),
+        frequency: (p.frequency as AccountingRecurringFrequency) || 'aylik',
+        nextDueDate: String(p.nextDueDate || getTodayDateStr()),
+        lastPaidDate: clampString(String(p.lastPaidDate || ''), 10),
+        remainingInstallments: Math.max(0, Math.floor(Number(p.remainingInstallments) || 0)),
+        paymentMethod: (p.paymentMethod as AccountingPaymentMethod) || 'banka_havale',
+        isActive: p.isActive !== false,
+        notes: clampString(String(p.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
+        memberIds: members,
+        ...creatorFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (item.entityType === 'accounting_goal') {
+      const existingSnap = await getDoc(doc(db, 'accountingGoals', item.originalId));
+      const targetId = existingSnap.exists() ? makeSafeId('hdf') : item.originalId;
+      await setDoc(doc(db, 'accountingGoals', targetId), {
+        ownerId: workspaceOwnerId,
+        goalType: (p.goalType as AccountingGoalType) || 'butce_limiti',
+        title: clampString(String(p.title || item.title), SCHEMA_LIMITS.ACCOUNTING_TITLE_MAX) || 'Hedef',
+        category: sanitizeAccountingCategory(String(p.category || '')),
+        linkedAccountId: normalizeOptionalDocId(String(p.linkedAccountId || '')),
+        targetAmount: Math.max(1, Number(p.targetAmount) || 1),
+        currentAmount: Math.max(0, Number(p.currentAmount) || 0),
+        currency: normalizeCurrencyCode(String(p.currency || 'TRY')),
+        targetDate: clampString(String(p.targetDate || ''), 10),
         notes: clampString(String(p.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
         memberIds: members,
         ...creatorFields,
@@ -4960,5 +6257,372 @@ export function subscribeTenderAnalyses(
         onError?.(err instanceof Error ? err : new Error(String(err)));
       }
     }
+  );
+}
+
+// =========================================================================
+// 9. İşlem Kaydı (Audit Logs) & Çalışma Alanı Ekip Dizini (Workspace Members)
+// =========================================================================
+
+const CHECKLIST_FIELD_LABELS: Record<keyof TenderChecklist, string> = {
+  idariSartname: 'İdari Şartname',
+  teknikSartname: 'Teknik Şartname',
+  teklifMektubu: 'Teklif Mektubu',
+  geciciTeminat: 'Geçici Teminat',
+  imzaSirkuleri: 'İmza Sirküleri',
+  birimFiyat: 'Birim Fiyat',
+};
+
+function fmtVal(val: unknown): string {
+  if (val === undefined || val === null || val === '') return '-';
+  return clampString(String(val), 240);
+}
+
+function computeTenderChanges(
+  before: Partial<Tender> | null,
+  after: Partial<Tender>
+): AuditLogChange[] {
+  const changes: AuditLogChange[] = [];
+  const push = (field: string, label: string, oldVal: string, newVal: string) => {
+    if (oldVal === newVal) return;
+    changes.push({
+      field,
+      label: clampString(label, 80),
+      oldValue: clampString(oldVal || '-', 240),
+      newValue: clampString(newVal || '-', 240),
+    });
+  };
+
+  if (after.status !== undefined) {
+    const oldS = before?.status ? STATUS_LABELS[before.status] || before.status : '-';
+    const newS = STATUS_LABELS[after.status] || after.status;
+    push('status', 'Durum', oldS, newS);
+  }
+  if (after.trackingCode !== undefined && (!before || before.trackingCode !== after.trackingCode)) {
+    push('trackingCode', 'Takip Kodu', fmtVal(before?.trackingCode), fmtVal(after.trackingCode));
+  }
+  if (after.ikn !== undefined && (!before || (before.ikn || '') !== (after.ikn || ''))) {
+    push('ikn', 'İKN', fmtVal(before?.ikn), fmtVal(after.ikn));
+  }
+  if (after.title !== undefined && (!before || before.title !== after.title)) {
+    push('title', 'İhale Adı', fmtVal(before?.title), fmtVal(after.title));
+  }
+  if (after.authority !== undefined && (!before || before.authority !== after.authority)) {
+    push('authority', 'Kurum', fmtVal(before?.authority), fmtVal(after.authority));
+  }
+  if (after.tenderDate !== undefined && (!before || before.tenderDate !== after.tenderDate)) {
+    push('tenderDate', 'İhale Tarihi', fmtVal(before?.tenderDate), fmtVal(after.tenderDate));
+  }
+  if (after.tenderTime !== undefined && (!before || before.tenderTime !== after.tenderTime)) {
+    push('tenderTime', 'İhale Saati', fmtVal(before?.tenderTime), fmtVal(after.tenderTime));
+  }
+  if (after.location !== undefined && (!before || (before.location || '') !== (after.location || ''))) {
+    push('location', 'İl / Yer', fmtVal(before?.location), fmtVal(after.location));
+  }
+  if (after.procurementType !== undefined && (!before || before.procurementType !== after.procurementType)) {
+    const oldP = before?.procurementType ? PROCUREMENT_LABELS[before.procurementType] : '-';
+    const newP = PROCUREMENT_LABELS[after.procurementType] || after.procurementType;
+    push('procurementType', 'İhale Usulü', oldP, newP);
+  }
+  if (after.estimatedAmount !== undefined && (!before || Number(before.estimatedAmount || 0) !== Number(after.estimatedAmount || 0))) {
+    push(
+      'estimatedAmount',
+      'Yaklaşık Maliyet',
+      before ? String(before.estimatedAmount ?? 0) : '-',
+      String(after.estimatedAmount ?? 0)
+    );
+  }
+  if (after.bidBondAmount !== undefined && (!before || Number(before.bidBondAmount || 0) !== Number(after.bidBondAmount || 0))) {
+    push(
+      'bidBondAmount',
+      'Geçici Teminat',
+      before ? String(before.bidBondAmount ?? 0) : '-',
+      String(after.bidBondAmount ?? 0)
+    );
+  }
+  if (after.currency !== undefined && (!before || before.currency !== after.currency)) {
+    push('currency', 'Para Birimi', fmtVal(before?.currency), fmtVal(after.currency));
+  }
+  if (after.winnerCompany !== undefined && (!before || (before.winnerCompany || '') !== (after.winnerCompany || ''))) {
+    push('winnerCompany', 'Kazanan Firma', fmtVal(before?.winnerCompany), fmtVal(after.winnerCompany));
+  }
+  if (after.winningPrice !== undefined && (!before || Number(before.winningPrice || 0) !== Number(after.winningPrice || 0))) {
+    push(
+      'winningPrice',
+      'Kazanan Fiyat',
+      before && before.winningPrice ? String(before.winningPrice) : '-',
+      after.winningPrice ? String(after.winningPrice) : '-'
+    );
+  }
+  if (after.lossReason !== undefined && (!before || (before.lossReason || '') !== (after.lossReason || ''))) {
+    const oldR = before?.lossReason
+      ? TENDER_LOSS_REASON_LABELS[before.lossReason as TenderLossReason] || before.lossReason
+      : '-';
+    const newR = after.lossReason
+      ? TENDER_LOSS_REASON_LABELS[after.lossReason as TenderLossReason] || after.lossReason
+      : '-';
+    push('lossReason', 'Kaybetme Nedeni', oldR, newR);
+  }
+  if (after.lossDetail !== undefined && (!before || (before.lossDetail || '') !== (after.lossDetail || ''))) {
+    push('lossDetail', 'Kayıp Notu', fmtVal(before?.lossDetail), fmtVal(after.lossDetail));
+  }
+  if (after.resultDate !== undefined && (!before || (before.resultDate || '') !== (after.resultDate || ''))) {
+    push('resultDate', 'Sonuç Tarihi', fmtVal(before?.resultDate), fmtVal(after.resultDate));
+  }
+  if (after.notes !== undefined && (!before || (before.notes || '') !== (after.notes || ''))) {
+    push('notes', 'Notlar', fmtVal(before?.notes), fmtVal(after.notes));
+  }
+  if (after.checklist !== undefined && before?.checklist) {
+    (Object.keys(CHECKLIST_FIELD_LABELS) as (keyof TenderChecklist)[]).forEach((k) => {
+      if (Boolean(before.checklist?.[k]) !== Boolean(after.checklist?.[k])) {
+        push(
+          `checklist.${k}`,
+          CHECKLIST_FIELD_LABELS[k],
+          before.checklist?.[k] ? 'Tamam' : 'Bekliyor',
+          after.checklist?.[k] ? 'Tamam' : 'Bekliyor'
+        );
+      }
+    });
+  }
+
+  return changes.slice(0, 25);
+}
+
+async function safeRecordAuditLog(params: {
+  ownerId: string;
+  tenderId: string;
+  entityType: AuditLogEntityType;
+  entityId: string;
+  entityTitle: string;
+  action: AuditLogAction;
+  summary: string;
+  changes?: AuditLogChange[];
+  actor?: ActorIdentity;
+  memberIds?: string[];
+}): Promise<void> {
+  try {
+    if (!params.ownerId) return;
+    const resolvedActor = resolveActor(params.actor);
+    if (!resolvedActor.uid) return;
+    const logId = makeSafeId('aud');
+    const cleanChanges = (params.changes || []).slice(0, 25).map((c) => ({
+      field: clampString(c.field, 60) || 'field',
+      label: clampString(c.label, 80) || 'Alan',
+      oldValue: clampString(c.oldValue || '-', 240),
+      newValue: clampString(c.newValue || '-', 240),
+    }));
+
+    await setDoc(doc(db, 'auditLogs', logId), {
+      ownerId: params.ownerId,
+      tenderId: params.tenderId || '',
+      entityType: params.entityType,
+      entityId: params.entityId,
+      entityTitle: clampString(params.entityTitle, 200),
+      action: params.action,
+      summary: clampString(params.summary, SCHEMA_LIMITS.AUDIT_SUMMARY_MAX) || 'İşlem yapıldı.',
+      changes: cleanChanges,
+      actorUid: resolvedActor.uid,
+      actorEmail: clampString(resolvedActor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      actorName: clampString(resolvedActor.displayName, 100) || 'Kullanıcı',
+      memberIds: buildMemberIds(params.ownerId, params.memberIds),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn(
+      '[AuditLog] Kayıt yazılamadı:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+export function subscribeTenderAuditLogs(
+  currentUid: string,
+  workspaceOwnerId: string,
+  tenderId: string,
+  onData: (logs: AuditLogEntry[]) => void
+) {
+  const path = `auditLogs?tenderId=${tenderId}`;
+  const q = query(
+    collection(db, 'auditLogs'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    where('tenderId', '==', tenderId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AuditLogEntry[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AuditLogEntry, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => {
+        const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        return bSec - aSec;
+      });
+      onData(items);
+    },
+    (error) => {
+      console.warn(
+        '[AuditLog] İhale işlem kaydı okunamadı:',
+        path,
+        error instanceof Error ? error.message : String(error)
+      );
+      onData([]);
+    }
+  );
+}
+
+export function subscribeWorkspaceAuditLogs(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (logs: AuditLogEntry[]) => void
+) {
+  const path = 'auditLogs';
+  const q = query(
+    collection(db, 'auditLogs'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(150)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AuditLogEntry[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<AuditLogEntry, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => {
+        const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        return bSec - aSec;
+      });
+      onData(items);
+    },
+    (error) => {
+      console.warn(
+        '[AuditLog] İşlem kayıtları okunamadı:',
+        path,
+        error instanceof Error ? error.message : String(error)
+      );
+      onData([]);
+    }
+  );
+}
+
+export async function upsertWorkspaceMemberSummary(
+  member: {
+    uid: string;
+    ownerId: string;
+    displayName: string;
+    department: string;
+    role: UserRole;
+    status: UserAuthStatus;
+  },
+  memberIds?: string[]
+): Promise<void> {
+  if (!member.uid || !member.ownerId) return;
+  const path = `workspaceMembers/${member.uid}`;
+  try {
+    await setDoc(doc(db, 'workspaceMembers', member.uid), {
+      uid: member.uid,
+      ownerId: member.ownerId,
+      displayName: clampString(member.displayName, 100) || 'Kullanıcı',
+      department: clampString(member.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
+      role: member.role,
+      status: member.status,
+      memberIds: buildMemberIds(member.ownerId, memberIds, member.uid),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+async function safeSyncWorkspaceMemberCard(authDoc: UserAuthorization): Promise<void> {
+  if (!authDoc.uid || !authDoc.workspaceOwnerId) return;
+  try {
+    await upsertWorkspaceMemberSummary(
+      {
+        uid: authDoc.uid,
+        ownerId: authDoc.workspaceOwnerId,
+        displayName: authDoc.displayName || 'Kullanıcı',
+        department: authDoc.department || '',
+        role: authDoc.role,
+        status: authDoc.status,
+      },
+      authDoc.managerUids
+    );
+  } catch (err) {
+    console.warn(
+      '[WorkspaceMembers] Ekip dizini güncellenemedi:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+export async function syncAllWorkspaceMembersDirectory(
+  workspaceOwnerId: string,
+  usersList: UserAuthorization[],
+  activeMemberUids: string[]
+): Promise<number> {
+  const members = buildMemberIds(workspaceOwnerId, activeMemberUids);
+  let synced = 0;
+  for (const u of usersList) {
+    const owner = u.workspaceOwnerId || (u.uid === workspaceOwnerId ? workspaceOwnerId : '');
+    if (owner !== workspaceOwnerId) continue;
+    try {
+      await upsertWorkspaceMemberSummary(
+        {
+          uid: u.uid,
+          ownerId: workspaceOwnerId,
+          displayName: u.displayName || 'Kullanıcı',
+          department: u.department || '',
+          role: u.role,
+          status: u.status,
+        },
+        members
+      );
+      synced += 1;
+    } catch {
+      // Skip individual sync error
+    }
+  }
+  return synced;
+}
+
+export function subscribeWorkspaceMembers(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (members: WorkspaceMemberSummary[]) => void
+) {
+  const path = 'workspaceMembers';
+  const q = query(
+    collection(db, 'workspaceMembers'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: WorkspaceMemberSummary[] = snap.docs.map((d) => ({
+        ...(d.data() as WorkspaceMemberSummary),
+      }));
+      const roleRank: Record<UserRole, number> = {
+        admin: 0,
+        onay_yetkilisi: 1,
+        ihale_sorumlusu: 2,
+        goruntuleyici: 3,
+      };
+      items.sort((a, b) => {
+        if (a.status !== b.status) {
+          if (a.status === 'active') return -1;
+          if (b.status === 'active') return 1;
+        }
+        const rankDiff = (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9);
+        if (rankDiff !== 0) return rankDiff;
+        return (a.displayName || '').localeCompare(b.displayName || '', 'tr');
+      });
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
   );
 }

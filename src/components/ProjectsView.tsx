@@ -33,6 +33,7 @@ import {
   Tender,
 } from '../types/tender';
 import { formatCurrency, formatTurkishDate, getTodayDateStr } from '../lib/trackingAndCalendar';
+import { trIncludes } from '../lib/turkishSearch';
 
 interface ProjectsViewProps {
   currentUid: string;
@@ -170,22 +171,22 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   }, [projects, transactions, currentUid]);
 
   const filteredSummaries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return projectSummaries.filter(({ project, isManager }) => {
       if (statusFilter !== 'all' && project.status !== statusFilter) return false;
       if (onlyManagedByMe && !isManager) return false;
       if (!q) return true;
       const managersText = getProjectManagers(project)
-        .map((m) => `${m.displayName} ${m.email}`.toLowerCase())
+        .map((m) => `${m.displayName} ${m.email}`)
         .join(' ');
       return (
-        project.projectCode.toLowerCase().includes(q) ||
-        project.title.toLowerCase().includes(q) ||
-        project.authority.toLowerCase().includes(q) ||
-        project.managerName.toLowerCase().includes(q) ||
-        managersText.includes(q) ||
-        project.tenderTrackingCode.toLowerCase().includes(q) ||
-        (project.quoteNumber || '').toLowerCase().includes(q)
+        trIncludes(project.projectCode, q) ||
+        trIncludes(project.title, q) ||
+        trIncludes(project.authority, q) ||
+        trIncludes(project.managerName, q) ||
+        trIncludes(managersText, q) ||
+        trIncludes(project.tenderTrackingCode, q) ||
+        trIncludes(project.quoteNumber || '', q)
       );
     });
   }, [projectSummaries, search, statusFilter, onlyManagedByMe]);
@@ -238,7 +239,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   }, [projects]);
 
   const filteredLedger = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return transactions.filter((tx) => {
       if (ledgerTypeFilter !== 'all' && tx.txType !== ledgerTypeFilter) return false;
       const parent = projectMap.get(tx.projectId);
@@ -247,11 +248,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       }
       if (!q) return true;
       return (
-        tx.title.toLowerCase().includes(q) ||
-        tx.companyName.toLowerCase().includes(q) ||
-        tx.invoiceNo.toLowerCase().includes(q) ||
-        tx.projectTitle.toLowerCase().includes(q) ||
-        tx.projectCode.toLowerCase().includes(q)
+        trIncludes(tx.title, q) ||
+        trIncludes(tx.companyName, q) ||
+        trIncludes(tx.invoiceNo, q) ||
+        trIncludes(tx.projectTitle, q) ||
+        trIncludes(tx.projectCode, q)
       );
     });
   }, [transactions, ledgerTypeFilter, onlyManagedByMe, projectMap, currentUid, search]);

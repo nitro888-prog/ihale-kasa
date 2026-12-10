@@ -40,6 +40,7 @@ import {
 } from '../lib/tenderPricing';
 import { downloadTenderPricingPdf } from '../lib/tenderPricingPdf';
 import { TenderPricingSheetInput } from '../services/firestoreService';
+import { trIncludes } from '../lib/turkishSearch';
 
 interface TenderPricingViewProps {
   tenders: Tender[];
@@ -391,15 +392,15 @@ export const TenderPricingView: React.FC<TenderPricingViewProps> = ({
       : null;
 
   const filteredCatalog = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
+    const q = catalogSearch.trim();
     const list = bidProducts.filter((p) => {
       if (!q) return true;
       return (
-        p.materialName.toLowerCase().includes(q) ||
-        p.stockNumber.toLowerCase().includes(q) ||
-        p.partNumber.toLowerCase().includes(q) ||
-        p.supplierCompany.toLowerCase().includes(q) ||
-        p.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(p.materialName, q) ||
+        trIncludes(p.stockNumber, q) ||
+        trIncludes(p.partNumber, q) ||
+        trIncludes(p.supplierCompany, q) ||
+        trIncludes(p.tenderTrackingCode, q)
       );
     });
     return list.slice(0, 30);

@@ -1,4 +1,43 @@
-import { CurrencyCode, SCHEMA_LIMITS, Tender } from '../types/tender';
+import { CurrencyCode, SCHEMA_LIMITS, Tender, TenderStatus } from '../types/tender';
+
+export const OPEN_TENDER_STATUSES: TenderStatus[] = [
+  'hazirlik',
+  'onay_bekliyor',
+  'teslim_edildi',
+];
+
+export const CLOSED_TENDER_STATUSES: TenderStatus[] = [
+  'kazanildi',
+  'kaybedildi',
+  'sonuclandi',
+  'iptal',
+];
+
+export function isTenderOpenStatus(status: TenderStatus): boolean {
+  return (
+    status === 'hazirlik' ||
+    status === 'onay_bekliyor' ||
+    status === 'teslim_edildi'
+  );
+}
+
+export function isTenderOverdue(
+  tender: Pick<Tender, 'status' | 'tenderDate'>,
+  todayStr: string = getTodayDateStr()
+): boolean {
+  if (!isTenderOpenStatus(tender.status)) return false;
+  if (!tender.tenderDate || !/^\d{4}-\d{2}-\d{2}$/.test(tender.tenderDate)) return false;
+  return tender.tenderDate < todayStr;
+}
+
+export function isTenderActivelyUpcoming(
+  tender: Pick<Tender, 'status' | 'tenderDate'>,
+  todayStr: string = getTodayDateStr()
+): boolean {
+  if (!isTenderOpenStatus(tender.status)) return false;
+  if (!tender.tenderDate || !/^\d{4}-\d{2}-\d{2}$/.test(tender.tenderDate)) return false;
+  return tender.tenderDate >= todayStr;
+}
 
 export function getTodayDateStr(): string {
   const now = new Date();
@@ -113,6 +152,28 @@ export function formatTurkishDate(dateStr: string): string {
   return `${d} ${TURKISH_MONTHS[(m || 1) - 1]} ${y}`;
 }
 
+export function formatTurkishTimestamp(ts: unknown): string {
+  if (!ts) return '—';
+  let date: Date | null = null;
+  if (ts instanceof Date) {
+    date = ts;
+  } else if (typeof ts === 'object' && ts !== null && 'seconds' in ts && typeof (ts as { seconds?: unknown }).seconds === 'number') {
+    date = new Date(((ts as { seconds: number }).seconds) * 1000);
+  } else if (typeof ts === 'number') {
+    date = new Date(ts);
+  } else if (typeof ts === 'string') {
+    const parsed = new Date(ts);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  if (!date || Number.isNaN(date.getTime())) return '—';
+  const day = date.getDate();
+  const month = TURKISH_MONTHS[date.getMonth()];
+  const year = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year} · ${hh}:${mm}`;
+}
+
 export function formatTurkishDayMonth(dateStr: string): { day: number; monthShort: string; weekday: string } {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
@@ -131,6 +192,14 @@ export function getDaysDifference(dateStr: string): number {
   const tUtc = Date.UTC(ty, tm - 1, td);
   const dUtc = Date.UTC(y, m - 1, d);
   return Math.round((dUtc - tUtc) / (1000 * 60 * 60 * 24));
+}
+
+export function getDaysBetweenDates(fromDateStr: string, toDateStr: string): number {
+  const [fy, fm, fd] = fromDateStr.split('-').map(Number);
+  const [ty, tm, td] = toDateStr.split('-').map(Number);
+  const fUtc = Date.UTC(fy, (fm || 1) - 1, fd || 1);
+  const tUtc = Date.UTC(ty, (tm || 1) - 1, td || 1);
+  return Math.round((tUtc - fUtc) / (1000 * 60 * 60 * 24));
 }
 
 export function getRelativeDayLabel(dateStr: string): string {

@@ -9,6 +9,11 @@ import {
   CheckCircle2,
   Clock,
   Bell,
+  AlertTriangle,
+  Award,
+  TrendingDown,
+  XCircle,
+  Flag,
 } from 'lucide-react';
 import {
   CHECKLIST_ITEMS,
@@ -17,6 +22,7 @@ import {
   CompanyVaultDocument,
   STATUS_LABELS,
   Tender,
+  TenderStatus,
 } from '../types/tender';
 import {
   formatCurrency,
@@ -24,6 +30,8 @@ import {
   getDaysDifference,
   getRelativeDayLabel,
   getTodayDateStr,
+  isTenderActivelyUpcoming,
+  isTenderOverdue,
 } from '../lib/trackingAndCalendar';
 import { MonthlyTenderSummaryChart } from './MonthlyTenderSummaryChart';
 import { TiniatechLogo } from './TiniatechLogo';
@@ -41,7 +49,10 @@ interface OverviewViewProps {
   onOpenTenderDay: (tenderId?: string) => void;
   onOpenVault: () => void;
   onLoadSampleData: () => Promise<void>;
+  onOpenOutcomeModal?: (tender: Tender, presetStatus?: TenderStatus) => void;
+  onQuickOutcome?: (tender: Tender, status: TenderStatus) => Promise<void>;
   canCreateTender?: boolean;
+  canEditTender?: boolean;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -57,26 +68,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenTenderDay,
   onOpenVault,
   onLoadSampleData,
+  onOpenOutcomeModal,
+  onQuickOutcome,
   canCreateTender = true,
+  canEditTender = false,
 }) => {
   const [seeding, setSeeding] = useState(false);
+  const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
   const todayStr = getTodayDateStr();
   const currentMonthPrefix = todayStr.slice(0, 7);
 
-  const activeTenders = tenders.filter(
-    (t) => t.status !== 'sonuclandi' && t.status !== 'iptal'
+  const activelyUpcomingTenders = tenders.filter((t) =>
+    isTenderActivelyUpcoming(t, todayStr)
   );
+  const overdueTenders = tenders.filter((t) => isTenderOverdue(t, todayStr));
   const todayTenders = tenders.filter(
-    (t) => t.tenderDate === todayStr && t.status !== 'iptal'
+    (t) =>
+      t.tenderDate === todayStr &&
+      t.status !== 'iptal' &&
+      t.status !== 'kazanildi' &&
+      t.status !== 'kaybedildi' &&
+      t.status !== 'sonuclandi'
   );
-  const upcomingTenders = activeTenders
-    .filter((t) => getDaysDifference(t.tenderDate) >= 0)
-    .slice(0, 6);
+  const upcomingTenders = activelyUpcomingTenders.slice(0, 6);
   const monthTendersCount = tenders.filter((t) =>
     t.tenderDate.startsWith(currentMonthPrefix)
   ).length;
 
-  const totalTryVolume = activeTenders
+  const totalTryVolume = activelyUpcomingTenders
     .filter((t) => t.currency === 'TRY')
     .reduce((acc, t) => acc + (t.estimatedAmount || 0), 0);
 
@@ -84,6 +103,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     if (!doc.expiryDate) return false;
     return getDaysDifference(doc.expiryDate) <= 30;
   });
+  const expiredVaultCount = expiringVaultDocs.filter(
+    (doc) => getDaysDifference(doc.expiryDate) < 0
+  ).length;
 
   const handleLoadSample = async () => {
     setSeeding(true);
@@ -91,6 +113,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       await onLoadSampleData();
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const handleQuickAction = async (tender: Tender, status: TenderStatus) => {
+    if (!onQuickOutcome) return;
+    setQuickBusyId(tender.id);
+    try {
+      await onQuickOutcome(tender, status);
+    } finally {
+      setQuickBusyId(null);
     }
   };
 
@@ -199,6 +231,49 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </section>
 
+      {/* Belge Geçerlilik Uyarısı Şeridi */}
+      {expiringVaultDocs.length > 0 && (
+        <section
+          className={`rounded-xl px-5 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            expiredVaultCount > 0
+              ? 'bg-red-50 border-red-200 text-red-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-3 text-xs">
+            <FileWarning
+              className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+                expiredVaultCount > 0 ? 'text-red-700' : 'text-amber-700'
+              }`}
+            />
+            <div>
+              <span className="font-semibold">Kurumsal Evrak Geçerlilik Uyarısı:</span>{' '}
+              {expiredVaultCount > 0 ? (
+                <>
+                  <strong className="font-mono tabular-nums">{expiredVaultCount}</strong> belgenin
+                  süresi dolmuş
+                  {expiringVaultDocs.length - expiredVaultCount > 0
+                    ? `, ${expiringVaultDocs.length - expiredVaultCount} belgenin süresi 30 gün içinde doluyor.`
+                    : '.'}
+                </>
+              ) : (
+                <>
+                  <strong className="font-mono tabular-nums">{expiringVaultDocs.length}</strong>{' '}
+                  kurumsal belgenin geçerlilik süresi 30 gün içinde doluyor.
+                </>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenVault}
+            className="min-h-[38px] px-3.5 bg-white border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            Evrak Kasasını Aç
+          </button>
+        </section>
+      )}
+
       {/* Bugün İhale Günü Uyarı Şeridi */}
       {todayTenders.length > 0 && (
         <section className="bg-[#0B2239] text-white rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#143252]">
@@ -224,6 +299,112 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <span>Tüm Dokümanlara Git</span>
             <ArrowRight className="w-4 h-4" />
           </button>
+        </section>
+      )}
+
+      {/* Süresi Geçen · Sonuç Bekleyen İhaleler Paneli */}
+      {overdueTenders.length > 0 && (
+        <section className="bg-white border border-amber-300 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <div>
+                <h2 className="font-display text-sm font-bold text-amber-950">
+                  Süresi Geçen · Sonuç Bekleyen İhaleler ({overdueTenders.length})
+                </h2>
+                <p className="text-xs text-amber-800">
+                  Tarihi geçtiği halde sonucu girilmemiş dosyalar aktif sayaçlara dahil edilmez; tek tıkla sonucu işleyin.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#DCE3EC]">
+            {overdueTenders.slice(0, 5).map((t) => {
+              const busy = quickBusyId === t.id;
+              return (
+                <div
+                  key={t.id}
+                  className="px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-[#F3F6FA]/60 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectTender(t)}
+                    className="text-left min-w-0 flex-1 cursor-pointer"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                      <span className="font-mono font-semibold text-[#0066B3] tabular-nums">
+                        {t.trackingCode}
+                      </span>
+                      <span className="text-[#DCE3EC]">·</span>
+                      <span className="font-mono text-[#0B2239] tabular-nums">
+                        {formatTurkishDate(t.tenderDate)}
+                      </span>
+                      <span className="text-[#DCE3EC]">·</span>
+                      <span className="text-amber-800 font-semibold">
+                        {getRelativeDayLabel(t.tenderDate)}
+                      </span>
+                    </div>
+                    <div className="text-sm font-semibold text-[#0B2239] truncate mt-0.5">
+                      {t.title}
+                    </div>
+                    <div className="text-xs text-[#4E5D6C] truncate">{t.authority}</div>
+                  </button>
+
+                  {canEditTender && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onQuickOutcome && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleQuickAction(t, 'kazanildi')}
+                            className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-[#007A53]/10 hover:bg-[#007A53]/20 border border-[#007A53]/30 text-[#007A53] text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50"
+                          >
+                            <Award className="w-3.5 h-3.5" />
+                            <span>Kazanıldı</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              onOpenOutcomeModal
+                                ? onOpenOutcomeModal(t, 'kaybedildi')
+                                : handleQuickAction(t, 'kaybedildi')
+                            }
+                            className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-orange-50 hover:bg-orange-100 border border-orange-300 text-orange-800 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50"
+                          >
+                            <TrendingDown className="w-3.5 h-3.5" />
+                            <span>Kaybedildi</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleQuickAction(t, 'iptal')}
+                            className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>İptal</span>
+                          </button>
+                        </>
+                      )}
+                      {onOpenOutcomeModal && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onOpenOutcomeModal(t)}
+                          className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-white border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          <Flag className="w-3.5 h-3.5 text-[#0066B3]" />
+                          <span>Sonuç Gir</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
@@ -261,9 +442,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="p-4 sm:p-5 border-l border-[#DCE3EC] lg:border-l-0">
           <div className="text-xs text-[#4E5D6C]">Aktif Süreçteki İhaleler</div>
           <div className="mt-1.5 text-2xl sm:text-3xl font-bold text-[#0066B3] font-mono tabular-nums">
-            {activeTenders.length}
+            {activelyUpcomingTenders.length}
           </div>
-          <div className="mt-1 text-xs text-[#4E5D6C]">Hazırlık, onay ve teslim</div>
+          <div className="mt-1 text-xs text-[#4E5D6C]">
+            {overdueTenders.length > 0 ? (
+              <span className="text-amber-800 font-medium">
+                {overdueTenders.length} süresi geçen sonuç bekliyor
+              </span>
+            ) : (
+              'Tarihi yaklaşan açık dosyalar'
+            )}
+          </div>
         </div>
 
         <div className="p-4 sm:p-5">
@@ -279,7 +468,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="mt-1.5 text-xl sm:text-2xl font-bold text-[#007A53] font-mono tabular-nums truncate">
             {formatCurrency(totalTryVolume, 'TRY')}
           </div>
-          <div className="mt-1 text-xs text-[#4E5D6C]">TRY bazlı aktif dosyalar</div>
+          <div className="mt-1 text-xs text-[#4E5D6C]">Yaklaşan TRY bazlı dosyalar</div>
         </div>
       </section>
 

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
+  Users,
   Zap,
 } from 'lucide-react';
 import { getAuthBearerHeaders } from '../lib/firebase';
@@ -38,6 +39,9 @@ interface HomeViewProps {
   companyProfile: CompanyProfile | null;
   todayTendersCount: number;
   activeTendersCount: number;
+  overdueTendersCount?: number;
+  expiringVaultCount?: number;
+  teamCount?: number;
   totalTendersCount: number;
   pricingCount: number;
   quotesCount: number;
@@ -67,6 +71,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   companyProfile,
   todayTendersCount,
   activeTendersCount,
+  overdueTendersCount = 0,
+  expiringVaultCount = 0,
+  teamCount = 0,
   totalTendersCount,
   pricingCount,
   quotesCount,
@@ -165,7 +172,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         id: 'overview',
         title: 'Genel Bakış',
         description: 'Aktif ihaleler, aylık grafikler ve yaklaşan teslim tarihleri',
-        metricLabel: `${activeTendersCount} aktif`,
+        metricLabel:
+          overdueTendersCount > 0
+            ? `${activeTendersCount} aktif · ${overdueTendersCount} bekliyor`
+            : `${activeTendersCount} aktif`,
         icon: LayoutDashboard,
         accentClass: 'text-[#0066B3]',
       },
@@ -180,7 +190,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {
         id: 'tenders',
         title: 'Tüm İhaleler',
-        description: 'İhale dosyaları, kontrol listesi, şartname AI analizi',
+        description: 'İhale dosyaları, kaybedilen analizleri ve işlem kayıtları',
         metricLabel: `${totalTendersCount} dosya`,
         icon: FileSpreadsheet,
         accentClass: 'text-[#0066B3]',
@@ -240,14 +250,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
         id: 'vault',
         title: 'Doküman Kasası',
         description: 'İmza sirküleri, vergi levhası ve geçerlilik izlemeli evraklar',
-        metricLabel: `${vaultCount} evrak`,
+        metricLabel:
+          expiringVaultCount > 0
+            ? `${vaultCount} evrak · ${expiringVaultCount} uyarı`
+            : `${vaultCount} evrak`,
         icon: FolderLock,
+        accentClass: expiringVaultCount > 0 ? 'text-amber-700' : 'text-[#0066B3]',
+      },
+      {
+        id: 'team',
+        title: 'Ekip & Görevler',
+        description: 'Sistemi kullanan ekip üyeleri, görev rolleri ve birimler',
+        metricLabel: teamCount > 0 ? `${teamCount} üye` : undefined,
+        icon: Users,
         accentClass: 'text-[#0066B3]',
       },
       {
         id: 'settings',
         title: 'Firma Ayarları',
-        description: 'Kurumsal ünvan, vergi bilgileri ve sabah bildirim tercihleri',
+        description: 'Kurumsal ünvan, e-posta/telefon hatırlatma ve bildirim ayarları',
         icon: Building2,
         accentClass: 'text-[#4E5D6C]',
       },
@@ -277,6 +298,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return cards;
   }, [
     activeTendersCount,
+    overdueTendersCount,
+    expiringVaultCount,
+    teamCount,
     todayTendersCount,
     totalTendersCount,
     pricingCount,

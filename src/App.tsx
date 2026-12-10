@@ -8,22 +8,35 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { BellRing, Loader2, X, ArrowRight } from 'lucide-react';
 import { auth } from './lib/firebase';
 import {
+  AccountingAccountInput,
   AccountingChequeInput,
   AccountingCompanyInput,
   AccountingEntryInput,
+  AccountingGoalInput,
+  AccountingRecurringInput,
+  AccountingTransferInput,
+  adjustAccountingGoalAmount,
   BidProductInput,
   buildMemberIds,
+  createAccountingAccount,
   createAccountingCheque,
   createAccountingCompany,
   createAccountingEntry,
+  createAccountingGoal,
+  createAccountingRecurring,
+  createAccountingTransfer,
   createBidProduct,
   createProject,
   createProjectTransaction,
   createSalesQuote,
   createTender,
+  deleteAccountingAccount,
   deleteAccountingCheque,
   deleteAccountingCompany,
   deleteAccountingEntry,
+  deleteAccountingGoal,
+  deleteAccountingRecurring,
+  deleteAccountingTransfer,
   deleteBidProduct,
   deleteProject,
   deleteProjectTransaction,
@@ -32,14 +45,20 @@ import {
   ensureUserAuthorization,
   linkProjectToSalesQuote,
   loadSampleTenderScenario,
+  processAccountingRecurringPayment,
   ProjectInput,
   ProjectTransactionInput,
   reassignProjectManagers,
+  reconcileAccountingAccount,
   SalesQuoteInput,
   saveTenderPricingSheet,
+  subscribeAccountingAccounts,
   subscribeAccountingCheques,
   subscribeAccountingCompanies,
   subscribeAccountingEntries,
+  subscribeAccountingGoals,
+  subscribeAccountingRecurring,
+  subscribeAccountingTransfers,
   subscribeAllUsers,
   subscribeBidProducts,
   subscribeCompanyProfile,
@@ -52,14 +71,21 @@ import {
   subscribeTenderPricingSheets,
   subscribeTenders,
   subscribeUserInvites,
+  subscribeWorkspaceAuditLogs,
+  subscribeWorkspaceMembers,
+  syncAllWorkspaceMembersDirectory,
   syncWorkspaceMemberIds,
   TenderInput,
+  TenderOutcomeInput,
   TenderPricingSheetInput,
+  updateAccountingAccount,
   updateAccountingCheque,
   updateAccountingChequeStatus,
   updateAccountingCompany,
   updateAccountingEntry,
   updateAccountingEntryPayment,
+  updateAccountingGoal,
+  updateAccountingRecurring,
   updateBidProduct,
   updateProject,
   updateProjectTransaction,
@@ -67,9 +93,16 @@ import {
   updateSalesQuote,
   updateSalesQuoteStatus,
   updateTender,
+  updateTenderOutcome,
   updateUserAuthorization,
 } from './services/firestoreService';
-import { getTodayDateStr } from './lib/trackingAndCalendar';
+import {
+  getDaysDifference,
+  getTodayDateStr,
+  isTenderActivelyUpcoming,
+  isTenderOverdue,
+} from './lib/trackingAndCalendar';
+import { trEquals, trLower } from './lib/turkishSearch';
 import {
   dispatchBrowserNotification,
   getDueMorningAlerts,
@@ -78,16 +111,24 @@ import {
   loadNotificationPrefs,
   markNotifiedTenderMorning,
   NotificationPrefs,
+  registerNotificationServiceWorker,
   requestBrowserNotificationPermission,
   saveNotificationPrefs,
 } from './lib/morningNotifications';
 import {
+  AccountingAccount,
   AccountingCheque,
   AccountingChequeStatus,
   AccountingCompany,
   AccountingEntry,
+  AccountingGoal,
+  AccountingPaymentMethod,
+  AccountingPaymentStatus,
+  AccountingRecurring,
+  AccountingTransfer,
   ActiveView,
   ActorIdentity,
+  AuditLogEntry,
   BidProduct,
   BOOTSTRAP_ADMIN_EMAIL,
   CompanyProfile,
@@ -108,9 +149,11 @@ import {
   SalesQuoteStatus,
   Tender,
   TenderPricingSheet,
+  TenderStatus,
   UserAuthorization,
   UserInvite,
   UserPermissions,
+  WorkspaceMemberSummary,
   ZERO_PERMISSIONS,
 } from './types/tender';
 import { AuthGate } from './components/AuthGate';
@@ -130,13 +173,17 @@ import { VaultView } from './components/VaultView';
 import { RecycleBinView } from './components/RecycleBinView';
 import { SettingsView } from './components/SettingsView';
 import { UserManagementView } from './components/UserManagementView';
+import { TeamDirectoryView } from './components/TeamDirectoryView';
 import { TenderFormModal } from './components/TenderFormModal';
+import { TenderOutcomeModal } from './components/TenderOutcomeModal';
+import { AuditLogModal } from './components/AuditLogModal';
 import { SalesQuoteFormModal } from './components/SalesQuoteFormModal';
 import { SalesQuoteDetailModal } from './components/SalesQuoteDetailModal';
 import { BidProductFormModal, BidProductPrefill } from './components/BidProductFormModal';
 import { AccountingCompanyModal } from './components/AccountingCompanyModal';
 import { AccountingEntryModal, AccountingEntryPrefill } from './components/AccountingEntryModal';
 import { AccountingEntryDetailModal } from './components/AccountingEntryDetailModal';
+import { AccountingQuickPayModal } from './components/AccountingQuickPayModal';
 import { AccountingChequeModal, AccountingChequePrefill } from './components/AccountingChequeModal';
 import { AccountingChequeDetailModal } from './components/AccountingChequeDetailModal';
 import { ProjectFormModal } from './components/ProjectFormModal';
@@ -219,15 +266,22 @@ export default function App() {
   const [accountingCompanies, setAccountingCompanies] = useState<AccountingCompany[]>([]);
   const [accountingEntries, setAccountingEntries] = useState<AccountingEntry[]>([]);
   const [accountingCheques, setAccountingCheques] = useState<AccountingCheque[]>([]);
+  const [accountingAccounts, setAccountingAccounts] = useState<AccountingAccount[]>([]);
+  const [accountingTransfers, setAccountingTransfers] = useState<AccountingTransfer[]>([]);
+  const [accountingRecurring, setAccountingRecurring] = useState<AccountingRecurring[]>([]);
+  const [accountingGoals, setAccountingGoals] = useState<AccountingGoal[]>([]);
   const [companyVault, setCompanyVault] = useState<CompanyVaultDocument[]>([]);
   const [recycleBinItems, setRecycleBinItems] = useState<RecycleBinItem[]>([]);
   const [companyProfile, setCompanyProfile] = useState<CompanyProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [workspaceUsers, setWorkspaceUsers] = useState<UserAuthorization[]>([]);
   const [userInvites, setUserInvites] = useState<UserInvite[]>([]);
+  const [workspaceAuditLogs, setWorkspaceAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberSummary[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const lastSyncedMembersKeyRef = useRef<string>('');
+  const lastSyncedDirectoryKeyRef = useRef<string>('');
 
   // Morning Browser Notifications & In-App Alert Banner
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>({
@@ -270,6 +324,7 @@ export default function App() {
   const [accountingEntryPrefill, setAccountingEntryPrefill] =
     useState<AccountingEntryPrefill | null>(null);
   const [detailAccountingEntryId, setDetailAccountingEntryId] = useState<string | null>(null);
+  const [quickPayEntry, setQuickPayEntry] = useState<AccountingEntry | null>(null);
   const [accountingChequeModalOpen, setAccountingChequeModalOpen] = useState(false);
   const [editingAccountingCheque, setEditingAccountingCheque] =
     useState<AccountingCheque | null>(null);
@@ -281,7 +336,18 @@ export default function App() {
   const [tenderDayTargetId, setTenderDayTargetId] = useState<string | null>(null);
   const [pricingTargetTenderId, setPricingTargetTenderId] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [outcomeModalState, setOutcomeModalState] = useState<{
+    open: boolean;
+    tender: Tender | null;
+    presetStatus?: TenderStatus | null;
+  }>({ open: false, tender: null, presetStatus: null });
   const deepLinkAppliedRef = useRef(false);
+
+  // Register notification service worker once on mount
+  useEffect(() => {
+    registerNotificationServiceWorker();
+  }, []);
 
   // Firebase Auth listener
   useEffect(() => {
@@ -300,14 +366,22 @@ export default function App() {
         setAccountingCompanies([]);
         setAccountingEntries([]);
         setAccountingCheques([]);
+        setAccountingAccounts([]);
+        setAccountingTransfers([]);
+        setAccountingRecurring([]);
+        setAccountingGoals([]);
+        setQuickPayEntry(null);
         setCompanyVault([]);
         setRecycleBinItems([]);
         setCompanyProfile(null);
         setWorkspaceUsers([]);
         setUserInvites([]);
+        setWorkspaceAuditLogs([]);
+        setWorkspaceMembers([]);
         setMorningAlerts([]);
         setDataLoading(false);
         lastSyncedMembersKeyRef.current = '';
+        lastSyncedDirectoryKeyRef.current = '';
       } else {
         setUserAuthLoading(true);
         setNotificationPrefs(loadNotificationPrefs(firebaseUser.uid));
@@ -440,6 +514,26 @@ export default function App() {
       workspaceOwnerId,
       setAccountingCheques
     );
+    const unsubAccountingAccounts = subscribeAccountingAccounts(
+      user.uid,
+      workspaceOwnerId,
+      setAccountingAccounts
+    );
+    const unsubAccountingTransfers = subscribeAccountingTransfers(
+      user.uid,
+      workspaceOwnerId,
+      setAccountingTransfers
+    );
+    const unsubAccountingRecurring = subscribeAccountingRecurring(
+      user.uid,
+      workspaceOwnerId,
+      setAccountingRecurring
+    );
+    const unsubAccountingGoals = subscribeAccountingGoals(
+      user.uid,
+      workspaceOwnerId,
+      setAccountingGoals
+    );
     const unsubVault = subscribeCompanyVault(
       user.uid,
       workspaceOwnerId,
@@ -454,6 +548,16 @@ export default function App() {
       setCompanyProfile(prof);
       setProfileLoaded(true);
     });
+    const unsubAuditLogs = subscribeWorkspaceAuditLogs(
+      user.uid,
+      workspaceOwnerId,
+      setWorkspaceAuditLogs
+    );
+    const unsubWorkspaceMembers = subscribeWorkspaceMembers(
+      user.uid,
+      workspaceOwnerId,
+      setWorkspaceMembers
+    );
 
     let unsubUsers = () => {};
     let unsubInvites = () => {};
@@ -478,9 +582,15 @@ export default function App() {
       unsubAccountingCompanies();
       unsubAccountingEntries();
       unsubAccountingCheques();
+      unsubAccountingAccounts();
+      unsubAccountingTransfers();
+      unsubAccountingRecurring();
+      unsubAccountingGoals();
       unsubVault();
       unsubRecycleBin();
       unsubProfile();
+      unsubAuditLogs();
+      unsubWorkspaceMembers();
       unsubUsers();
       unsubInvites();
     };
@@ -594,6 +704,42 @@ export default function App() {
     dataLoading,
     profileLoaded,
     companyProfile,
+  ]);
+
+  // Keep non-PII /workspaceMembers directory synced for team view when admin updates users
+  useEffect(() => {
+    if (
+      !isActiveAuthorized ||
+      userAuth?.role !== 'admin' ||
+      !workspaceOwnerId ||
+      dataLoading ||
+      workspaceUsers.length === 0
+    ) {
+      return;
+    }
+    const signature = workspaceUsers
+      .filter(
+        (u) => u.workspaceOwnerId === workspaceOwnerId || u.uid === workspaceOwnerId
+      )
+      .map((u) => `${u.uid}:${u.displayName}:${u.department}:${u.role}:${u.status}`)
+      .sort()
+      .join('|');
+    const dirKey = `${workspaceOwnerId}::${signature}::${activeMemberIds.join(',')}`;
+    if (!signature || lastSyncedDirectoryKeyRef.current === dirKey) return;
+    lastSyncedDirectoryKeyRef.current = dirKey;
+
+    syncAllWorkspaceMembersDirectory(workspaceOwnerId, workspaceUsers, activeMemberIds).catch(
+      () => {
+        lastSyncedDirectoryKeyRef.current = '';
+      }
+    );
+  }, [
+    isActiveAuthorized,
+    userAuth?.role,
+    workspaceOwnerId,
+    workspaceUsers,
+    activeMemberIds,
+    dataLoading,
   ]);
 
   // Support opening Tender, Product or Accounting detail directly in a new tab/window via ?detail=tender|product|accounting&id=...
@@ -777,8 +923,23 @@ export default function App() {
 
   const todayStr = getTodayDateStr();
   const todayTendersCount = tenders.filter(
-    (t) => t.tenderDate === todayStr && t.status !== 'iptal'
+    (t) =>
+      t.tenderDate === todayStr &&
+      t.status !== 'iptal' &&
+      t.status !== 'kazanildi' &&
+      t.status !== 'kaybedildi' &&
+      t.status !== 'sonuclandi'
   ).length;
+  const activeTendersCount = tenders.filter((t) =>
+    isTenderActivelyUpcoming(t, todayStr)
+  ).length;
+  const overdueTendersCount = tenders.filter((t) =>
+    isTenderOverdue(t, todayStr)
+  ).length;
+  const expiringVaultCount = companyVault.filter(
+    (doc) => Boolean(doc.expiryDate) && getDaysDifference(doc.expiryDate) <= 30
+  ).length;
+  const activeTeamCount = workspaceMembers.filter((m) => m.status === 'active').length;
   const pendingUsersCount = workspaceUsers.filter((u) => u.status === 'pending').length;
 
   const canManageAccounting = hasAccountingAccess(permissions, userAuth.role);
@@ -829,6 +990,9 @@ export default function App() {
         currentUid: user.uid,
         workspaceOwnerId,
         canSyncProducts: permissions.canManageProducts,
+        actor,
+        previousTender: editingTender,
+        memberIds: activeMemberIds,
       });
     } else {
       if (!permissions.canCreateTender) return;
@@ -840,6 +1004,48 @@ export default function App() {
       );
       setDetailTenderId(createdId);
     }
+  };
+
+  const handleOpenOutcomeModal = (tender: Tender, presetStatus?: TenderStatus) => {
+    if (!permissions.canEditTender) return;
+    setOutcomeModalState({
+      open: true,
+      tender,
+      presetStatus: presetStatus || null,
+    });
+  };
+
+  const handleSaveTenderOutcome = async (
+    tender: Tender,
+    outcome: TenderOutcomeInput
+  ) => {
+    if (!permissions.canEditTender) return;
+    await updateTenderOutcome(tender.id, workspaceOwnerId, outcome, {
+      actor,
+      previousTender: tender,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleQuickOutcome = async (tender: Tender, status: TenderStatus) => {
+    if (!permissions.canEditTender) return;
+    if (status === 'kaybedildi') {
+      handleOpenOutcomeModal(tender, 'kaybedildi');
+      return;
+    }
+    await updateTenderOutcome(
+      tender.id,
+      workspaceOwnerId,
+      {
+        status,
+        resultDate: getTodayDateStr(),
+      },
+      {
+        actor,
+        previousTender: tender,
+        memberIds: activeMemberIds,
+      }
+    );
   };
 
   const handleOpenTenderDay = (tenderId?: string) => {
@@ -984,8 +1190,8 @@ export default function App() {
       options?.alsoEnsureCompany &&
       data.companyName.trim()
     ) {
-      const existing = accountingCompanies.find(
-        (c) => c.name.trim().toLowerCase() === data.companyName.trim().toLowerCase()
+      const existing = accountingCompanies.find((c) =>
+        trEquals(c.name, data.companyName)
       );
       if (existing) {
         resolvedCompanyId = existing.id;
@@ -1081,8 +1287,8 @@ export default function App() {
     if (!canManageAccounting) return;
     let resolvedCompanyId = data.companyId;
     if (!resolvedCompanyId && options?.alsoEnsureCompany && data.companyName.trim()) {
-      const existing = accountingCompanies.find(
-        (c) => c.name.trim().toLowerCase() === data.companyName.trim().toLowerCase()
+      const existing = accountingCompanies.find((c) =>
+        trEquals(c.name, data.companyName)
       );
       if (existing) {
         resolvedCompanyId = existing.id;
@@ -1174,6 +1380,133 @@ export default function App() {
     });
   };
 
+  const handleQuickPayAccountingEntrySubmit = async (
+    entry: AccountingEntry,
+    nextStatus: AccountingPaymentStatus,
+    nextPaidAmount: number,
+    paymentMethod: AccountingPaymentMethod,
+    account: { accountId: string; accountName: string }
+  ) => {
+    if (!canManageAccounting) return;
+    await updateAccountingEntryPayment(
+      entry.id,
+      nextStatus,
+      nextPaidAmount,
+      paymentMethod,
+      account
+    );
+  };
+
+  const handleSaveAccountingAccount = async (
+    data: AccountingAccountInput,
+    editingId?: string
+  ) => {
+    if (!canManageAccounting) return;
+    if (editingId) {
+      await updateAccountingAccount(editingId, data);
+    } else {
+      await createAccountingAccount(workspaceOwnerId, data, activeMemberIds, actor);
+    }
+  };
+
+  const handleReconcileAccountingAccount = async (
+    account: AccountingAccount,
+    countedBalance: number,
+    expectedBalance: number,
+    reconcileDate: string,
+    notes: string
+  ) => {
+    if (!canManageAccounting) return;
+    await reconcileAccountingAccount(
+      account.id,
+      countedBalance,
+      expectedBalance,
+      reconcileDate,
+      notes
+    );
+  };
+
+  const handleDeleteAccountingAccount = async (account: AccountingAccount) => {
+    if (!canManageAccounting) return;
+    await deleteAccountingAccount(user.uid, workspaceOwnerId, account, {
+      actor,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleCreateAccountingTransfer = async (data: AccountingTransferInput) => {
+    if (!canManageAccounting) return;
+    await createAccountingTransfer(workspaceOwnerId, data, activeMemberIds, actor);
+  };
+
+  const handleDeleteAccountingTransfer = async (transfer: AccountingTransfer) => {
+    if (!canManageAccounting) return;
+    await deleteAccountingTransfer(user.uid, workspaceOwnerId, transfer, {
+      actor,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleSaveAccountingRecurring = async (
+    data: AccountingRecurringInput,
+    editingId?: string
+  ) => {
+    if (!canManageAccounting) return;
+    if (editingId) {
+      await updateAccountingRecurring(editingId, data);
+    } else {
+      await createAccountingRecurring(workspaceOwnerId, data, activeMemberIds, actor);
+    }
+  };
+
+  const handleProcessAccountingRecurring = async (rec: AccountingRecurring) => {
+    if (!canManageAccounting) return;
+    await processAccountingRecurringPayment(
+      workspaceOwnerId,
+      rec,
+      getTodayDateStr(),
+      undefined,
+      activeMemberIds,
+      actor
+    );
+  };
+
+  const handleDeleteAccountingRecurring = async (rec: AccountingRecurring) => {
+    if (!canManageAccounting) return;
+    await deleteAccountingRecurring(user.uid, workspaceOwnerId, rec, {
+      actor,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleSaveAccountingGoal = async (
+    data: AccountingGoalInput,
+    editingId?: string
+  ) => {
+    if (!canManageAccounting) return;
+    if (editingId) {
+      await updateAccountingGoal(editingId, data);
+    } else {
+      await createAccountingGoal(workspaceOwnerId, data, activeMemberIds, actor);
+    }
+  };
+
+  const handleAdjustAccountingGoalAmount = async (
+    goal: AccountingGoal,
+    nextAmount: number
+  ) => {
+    if (!canManageAccounting) return;
+    await adjustAccountingGoalAmount(goal.id, nextAmount);
+  };
+
+  const handleDeleteAccountingGoal = async (goal: AccountingGoal) => {
+    if (!canManageAccounting) return;
+    await deleteAccountingGoal(user.uid, workspaceOwnerId, goal, {
+      actor,
+      memberIds: activeMemberIds,
+    });
+  };
+
   const handleImportCompaniesFromProducts = async (names: string[]): Promise<number> => {
     if (!canManageAccounting) return 0;
     let count = 0;
@@ -1219,7 +1552,7 @@ export default function App() {
     let resolvedCompanyId = payload.company.matchedCompanyId || '';
 
     const normTax = (s: string) => (s || '').replace(/\D/g, '');
-    const normName = (s: string) => (s || '').trim().toLowerCase();
+    const normName = (s: string) => trLower((s || '').trim());
 
     const matchedExisting =
       (resolvedCompanyId
@@ -1442,8 +1775,8 @@ export default function App() {
 
         const duplicateExists = bidProducts.some(
           (p) =>
-            p.materialName.trim().toLowerCase() === cleanMat.toLowerCase() &&
-            p.supplierCompany.trim().toLowerCase() === companyName.toLowerCase() &&
+            trEquals(p.materialName, cleanMat) &&
+            trEquals(p.supplierCompany, companyName) &&
             p.currency === payload.invoice.currency &&
             Math.abs(p.offeredSalePrice - unitPrice) < 0.01 &&
             (p.priceDate || '') === entryDate
@@ -1513,8 +1846,8 @@ export default function App() {
       canManageAccounting &&
       data.customerName.trim()
     ) {
-      const existing = accountingCompanies.find(
-        (c) => c.name.trim().toLowerCase() === data.customerName.trim().toLowerCase()
+      const existing = accountingCompanies.find((c) =>
+        trEquals(c.name, data.customerName)
       );
       if (existing) {
         resolvedCustomerId = existing.id;
@@ -2022,9 +2355,10 @@ export default function App() {
               permissions={permissions}
               companyProfile={companyProfile}
               todayTendersCount={todayTendersCount}
-              activeTendersCount={
-                tenders.filter((t) => t.status !== 'sonuclandi' && t.status !== 'iptal').length
-              }
+              activeTendersCount={activeTendersCount}
+              overdueTendersCount={overdueTendersCount}
+              expiringVaultCount={expiringVaultCount}
+              teamCount={activeTeamCount}
               totalTendersCount={tenders.length}
               pricingCount={pricingSheets.length}
               quotesCount={salesQuotes.length}
@@ -2052,7 +2386,10 @@ export default function App() {
               onOpenCalendar={() => setActiveView('calendar')}
               onOpenTenderDay={handleOpenTenderDay}
               onOpenVault={() => setActiveView('vault')}
+              onOpenOutcomeModal={handleOpenOutcomeModal}
+              onQuickOutcome={handleQuickOutcome}
               canCreateTender={permissions.canCreateTender}
+              canEditTender={permissions.canEditTender}
               onLoadSampleData={() =>
                 loadSampleTenderScenario(
                   workspaceOwnerId,
@@ -2096,9 +2433,13 @@ export default function App() {
               tenders={tenders}
               companyProfile={companyProfile}
               canCreateTender={permissions.canCreateTender}
+              canEditTender={permissions.canEditTender}
               onNewTender={() => handleOpenNewTender()}
               onSelectTender={(t) => setDetailTenderId(t.id)}
               onOpenTenderDay={handleOpenTenderDay}
+              onOpenOutcomeModal={handleOpenOutcomeModal}
+              onOpenAuditLogs={() => setAuditModalOpen(true)}
+              auditLogCount={workspaceAuditLogs.length}
             />
           )}
 
@@ -2175,6 +2516,10 @@ export default function App() {
               currentUid={user.uid}
               companyName={companyProfile?.companyName}
               ownTaxNumber={companyProfile?.taxNumber}
+              accounts={accountingAccounts}
+              transfers={accountingTransfers}
+              recurring={accountingRecurring}
+              goals={accountingGoals}
               companies={accountingCompanies}
               entries={accountingEntries}
               cheques={accountingCheques}
@@ -2186,6 +2531,7 @@ export default function App() {
               onImportInvoicePdf={handleImportInvoicePdf}
               onViewEntry={(entry) => setDetailAccountingEntryId(entry.id)}
               onEditEntry={handleOpenEditAccountingEntry}
+              onQuickPayEntry={(entry) => setQuickPayEntry(entry)}
               onMarkEntryPaid={handleMarkAccountingEntryPaid}
               onDeleteEntry={handleDeleteAccountingEntry}
               onNewCheque={(prefill) => handleOpenNewAccountingCheque(prefill || null)}
@@ -2202,6 +2548,17 @@ export default function App() {
               }
               onSelectTenderId={(id) => setDetailTenderId(id)}
               onViewProduct={(p) => setDetailProductId(p.id)}
+              onSaveAccount={handleSaveAccountingAccount}
+              onReconcileAccount={handleReconcileAccountingAccount}
+              onDeleteAccount={handleDeleteAccountingAccount}
+              onCreateTransfer={handleCreateAccountingTransfer}
+              onDeleteTransfer={handleDeleteAccountingTransfer}
+              onSaveRecurring={handleSaveAccountingRecurring}
+              onProcessRecurring={handleProcessAccountingRecurring}
+              onDeleteRecurring={handleDeleteAccountingRecurring}
+              onSaveGoal={handleSaveAccountingGoal}
+              onAdjustGoalAmount={handleAdjustAccountingGoalAmount}
+              onDeleteGoal={handleDeleteAccountingGoal}
             />
           )}
 
@@ -2239,11 +2596,21 @@ export default function App() {
               userEmail={user.email || ''}
               profile={companyProfile}
               tenders={tenders}
+              companyVault={companyVault}
               notificationPrefs={notificationPrefs}
               notificationPermission={notificationPermission}
               onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
               onUpdatePermission={setNotificationPermission}
               onTriggerImmediateCheck={checkAndTriggerMorningAlerts}
+            />
+          )}
+
+          {activeView === 'team' && (
+            <TeamDirectoryView
+              members={workspaceMembers}
+              currentUid={user.uid}
+              isAdmin={userAuth.role === 'admin'}
+              onOpenUsersAdmin={() => setActiveView('users')}
             />
           )}
 
@@ -2303,6 +2670,7 @@ export default function App() {
           setAccountingEntryPrefill(null);
         }}
         companies={accountingCompanies}
+        accounts={accountingAccounts}
         bidProducts={bidProducts}
         tenders={tenders}
         editingEntry={editingAccountingEntry}
@@ -2334,6 +2702,7 @@ export default function App() {
         permissions={permissions}
         tender={selectedDetailTender}
         companyName={companyProfile?.companyName}
+        companyVault={companyVault}
         bidProducts={bidProducts}
         canManageAccounting={canManageAccounting}
         canViewProjects={canViewProjects}
@@ -2344,14 +2713,22 @@ export default function App() {
         }
         onOpenProject={handleOpenProjectFromTender}
         onOpenPricing={handleOpenPricing}
+        onOpenOutcomeModal={handleOpenOutcomeModal}
+        onOpenVault={() => {
+          setDetailTenderId(null);
+          setActiveView('vault');
+        }}
         disableEscClose={Boolean(
           detailProductId ||
             detailProjectId ||
             detailQuoteId ||
             detailAccountingEntryId ||
             detailAccountingChequeId ||
+            quickPayEntry ||
             previewTarget ||
             formOpen ||
+            outcomeModalState.open ||
+            auditModalOpen ||
             quoteFormOpen ||
             productFormOpen ||
             projectFormOpen ||
@@ -2380,6 +2757,26 @@ export default function App() {
         onDeleteBidProduct={handleDeleteProduct}
         onDuplicateBidProductForNewCompany={handleDuplicateProductForNewCompany}
         onCreateAccountingFromProduct={handleCreateAccountingFromProduct}
+      />
+
+      <TenderOutcomeModal
+        open={outcomeModalState.open}
+        tender={outcomeModalState.tender}
+        presetStatus={outcomeModalState.presetStatus}
+        onClose={() =>
+          setOutcomeModalState({ open: false, tender: null, presetStatus: null })
+        }
+        onSubmit={handleSaveTenderOutcome}
+      />
+
+      <AuditLogModal
+        open={auditModalOpen}
+        logs={workspaceAuditLogs}
+        onClose={() => setAuditModalOpen(false)}
+        onOpenTender={(tenderId) => {
+          setAuditModalOpen(false);
+          setDetailTenderId(tenderId);
+        }}
       />
 
       <BidProductDetailModal
@@ -2412,9 +2809,17 @@ export default function App() {
           clearDetailUrlParamIfMatching('accounting');
         }}
         onEdit={handleOpenEditAccountingEntry}
+        onQuickPay={(entry) => setQuickPayEntry(entry)}
         onMarkPaid={handleMarkAccountingEntryPaid}
         onDelete={handleDeleteAccountingEntry}
         onSelectTenderId={(id) => setDetailTenderId(id)}
+      />
+
+      <AccountingQuickPayModal
+        entry={quickPayEntry}
+        accounts={accountingAccounts}
+        onClose={() => setQuickPayEntry(null)}
+        onSubmit={handleQuickPayAccountingEntrySubmit}
       />
 
       <AccountingChequeDetailModal

@@ -18,6 +18,7 @@ import {
 } from '../types/tender';
 import { ProjectTransactionInput } from '../services/firestoreService';
 import { getTodayDateStr } from '../lib/trackingAndCalendar';
+import { trEquals } from '../lib/turkishSearch';
 
 export interface ProjectTransactionPrefill {
   projectId?: string;
@@ -199,9 +200,7 @@ export const ProjectTransactionModal: React.FC<ProjectTransactionModalProps> = (
       return;
     }
 
-    const matchedCompany = companies.find(
-      (c) => c.name.trim().toLowerCase() === companyName.trim().toLowerCase()
-    );
+    const matchedCompany = companies.find((c) => trEquals(c.name, companyName));
 
     const resolvedPaidAmount =
       paymentStatus === 'odendi'

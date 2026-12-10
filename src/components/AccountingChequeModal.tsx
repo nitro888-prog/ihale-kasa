@@ -14,6 +14,7 @@ import {
 } from '../types/tender';
 import { AccountingChequeInput } from '../services/firestoreService';
 import { getTodayDateStr } from '../lib/trackingAndCalendar';
+import { trEquals } from '../lib/turkishSearch';
 
 export interface AccountingChequePrefill {
   direction?: AccountingChequeDirection;
@@ -146,9 +147,9 @@ export const AccountingChequeModal: React.FC<AccountingChequeModalProps> = ({
   }, [companies, bidProducts]);
 
   const matchedCompany = useMemo(() => {
-    const target = companyName.trim().toLowerCase();
+    const target = companyName.trim();
     if (!target) return null;
-    return companies.find((c) => c.name.trim().toLowerCase() === target) || null;
+    return companies.find((c) => trEquals(c.name, target)) || null;
   }, [companies, companyName]);
 
   if (!open) return null;

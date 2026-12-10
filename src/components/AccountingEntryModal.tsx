@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Receipt, X } from 'lucide-react';
 import {
+  ACCOUNTING_ENTRY_CATEGORY_LABELS,
   ACCOUNTING_ENTRY_TYPE_LABELS,
   ACCOUNTING_PAYMENT_METHOD_LABELS,
   ACCOUNTING_PAYMENT_STATUS_LABELS,
+  AccountingAccount,
   AccountingCompany,
   AccountingEntry,
+  AccountingEntryCategory,
   AccountingEntryType,
   AccountingPaymentMethod,
   AccountingPaymentStatus,
@@ -15,10 +18,14 @@ import {
   Tender,
 } from '../types/tender';
 import { AccountingEntryInput } from '../services/firestoreService';
+import { inferEntryCategory } from '../lib/accountingUtils';
 import { formatCurrency, getTodayDateStr } from '../lib/trackingAndCalendar';
+import { trEquals } from '../lib/turkishSearch';
 
 export interface AccountingEntryPrefill {
   entryType?: AccountingEntryType;
+  category?: AccountingEntryCategory;
+  accountId?: string;
   companyId?: string;
   companyName?: string;
   title?: string;
@@ -36,6 +43,7 @@ interface AccountingEntryModalProps {
   open: boolean;
   onClose: () => void;
   companies: AccountingCompany[];
+  accounts?: AccountingAccount[];
   bidProducts: BidProduct[];
   tenders: Tender[];
   editingEntry?: AccountingEntry | null;
@@ -53,6 +61,7 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
   open,
   onClose,
   companies,
+  accounts = [],
   bidProducts,
   tenders,
   editingEntry,
@@ -63,6 +72,8 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
   const todayStr = getTodayDateStr();
 
   const [entryType, setEntryType] = useState<AccountingEntryType>('alis_faturasi');
+  const [category, setCategory] = useState<AccountingEntryCategory>('mal_alimi');
+  const [accountId, setAccountId] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
   const [title, setTitle] = useState('');
@@ -91,6 +102,8 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
     if (!open) return;
     if (editingEntry) {
       setEntryType(editingEntry.entryType);
+      setCategory(inferEntryCategory(editingEntry));
+      setAccountId(editingEntry.accountId || '');
       setCompanyName(editingEntry.companyName);
       setInvoiceNo(editingEntry.invoiceNo || '');
       setTitle(editingEntry.title);
@@ -111,7 +124,29 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
       setAlsoCreateProduct(false);
       setAlsoEnsureCompany(false);
     } else {
-      setEntryType(prefillValues?.entryType || 'alis_faturasi');
+      const nextType = prefillValues?.entryType || 'alis_faturasi';
+      const nextCurrency = prefillValues?.currency || 'TRY';
+      const defaultAcc =
+        (prefillValues?.accountId
+          ? accounts.find((a) => a.id === prefillValues.accountId)
+          : undefined) ||
+        accounts.find((a) => a.isDefault && a.currency === nextCurrency) ||
+        accounts.find((a) => a.currency === nextCurrency);
+
+      setEntryType(nextType);
+      setCategory(
+        prefillValues?.category ||
+          (nextType === 'satis_faturasi' || nextType === 'tahsilat'
+            ? 'satis_hakedis'
+            : nextType === 'gider'
+            ? 'ofis_genel'
+            : 'mal_alimi')
+      );
+      setAccountId(
+        nextType === 'tahsilat' || nextType === 'odeme' || nextType === 'gider'
+          ? defaultAcc?.id || ''
+          : prefillValues?.accountId || ''
+      );
       setCompanyName(prefillValues?.companyName || '');
       setInvoiceNo('');
       setTitle(prefillValues?.title || '');
@@ -124,13 +159,19 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
           ? String(prefillValues.unitPrice)
           : ''
       );
-      setVatRate('20');
-      setCurrency(prefillValues?.currency || 'TRY');
+      setVatRate(nextType === 'tahsilat' || nextType === 'odeme' ? '0' : '20');
+      setCurrency(nextCurrency);
       setEntryDate(todayStr);
       setDueDate('');
-      setPaymentMethod('banka_havale');
+      setPaymentMethod(
+        defaultAcc?.accountType === 'kasa'
+          ? 'nakit'
+          : defaultAcc?.accountType === 'kredi_karti'
+          ? 'kredi_karti'
+          : 'banka_havale'
+      );
       setPaymentStatus(
-        prefillValues?.entryType === 'tahsilat' || prefillValues?.entryType === 'odeme'
+        nextType === 'tahsilat' || nextType === 'odeme' || nextType === 'gider'
           ? 'odendi'
           : 'bekliyor'
       );
@@ -141,7 +182,7 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
       setAlsoEnsureCompany(true);
     }
     setError(null);
-  }, [open, editingEntry, prefillValues, todayStr]);
+  }, [open, editingEntry, prefillValues, todayStr, accounts]);
 
   const companySuggestions = useMemo(() => {
     const names = new Set<string>();
@@ -155,9 +196,9 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
   }, [companies, bidProducts]);
 
   const matchedCompany = useMemo(() => {
-    const target = companyName.trim().toLowerCase();
+    const target = companyName.trim();
     if (!target) return null;
-    return companies.find((c) => c.name.trim().toLowerCase() === target) || null;
+    return companies.find((c) => trEquals(c.name, target)) || null;
   }, [companies, companyName]);
 
   const numericQty = Math.max(0, Number(quantity) || 0);
@@ -203,6 +244,7 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
     }
 
     const linkedTender = tenders.find((t) => t.id === tenderId);
+    const linkedAccount = accounts.find((a) => a.id === accountId);
     const resolvedPaid =
       paymentStatus === 'odendi'
         ? totalAmount
@@ -216,6 +258,9 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
       await onSubmit(
         {
           entryType,
+          category,
+          accountId: linkedAccount ? linkedAccount.id : '',
+          accountName: linkedAccount ? linkedAccount.name : '',
           companyId: matchedCompany?.id || '',
           companyName: companyName.trim(),
           invoiceNo: invoiceNo.trim(),
@@ -307,8 +352,17 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
                 onChange={(e) => {
                   const next = e.target.value as AccountingEntryType;
                   setEntryType(next);
-                  if (!editingEntry && (next === 'tahsilat' || next === 'odeme')) {
-                    setPaymentStatus('odendi');
+                  if (!editingEntry) {
+                    if (next === 'tahsilat' || next === 'odeme' || next === 'gider') {
+                      setPaymentStatus('odendi');
+                    }
+                    if (next === 'satis_faturasi' || next === 'tahsilat') {
+                      setCategory('satis_hakedis');
+                    } else if (next === 'alis_faturasi') {
+                      setCategory('mal_alimi');
+                    } else if (next === 'gider') {
+                      setCategory('ofis_genel');
+                    }
                   }
                 }}
                 className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
@@ -320,6 +374,54 @@ export const AccountingEntryModal: React.FC<AccountingEntryModalProps> = ({
                     </option>
                   )
                 )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">
+                Harcama / Gelir Kategorisi
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as AccountingEntryCategory)}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              >
+                {(
+                  Object.keys(ACCOUNTING_ENTRY_CATEGORY_LABELS) as AccountingEntryCategory[]
+                ).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {ACCOUNTING_ENTRY_CATEGORY_LABELS[cat]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">
+                Kasa / Banka / Kart Hesabı
+              </label>
+              <select
+                value={accountId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setAccountId(nextId);
+                  const picked = accounts.find((a) => a.id === nextId);
+                  if (picked) {
+                    setCurrency(picked.currency);
+                    if (picked.accountType === 'kasa') setPaymentMethod('nakit');
+                    else if (picked.accountType === 'kredi_karti')
+                      setPaymentMethod('kredi_karti');
+                    else setPaymentMethod('banka_havale');
+                  }
+                }}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              >
+                <option value="">Hesap Bağlama (Açık Hesap / Vadeli)</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.currency})
+                  </option>
+                ))}
               </select>
             </div>
 

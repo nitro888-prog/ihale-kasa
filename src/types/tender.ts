@@ -3,8 +3,26 @@ export type TenderStatus =
   | 'onay_bekliyor'
   | 'teslim_edildi'
   | 'kazanildi'
+  | 'kaybedildi'
   | 'sonuclandi'
   | 'iptal';
+
+export type TenderLossReason =
+  | 'fiyat_yuksekligi'
+  | 'teknik_yetersizlik'
+  | 'evrak_teminat_eksikligi'
+  | 'asiri_dusuk'
+  | 'sure_teslimat'
+  | 'diger';
+
+export const TENDER_LOSS_REASON_LABELS: Record<TenderLossReason, string> = {
+  fiyat_yuksekligi: 'Fiyat Yüksekliği',
+  teknik_yetersizlik: 'Teknik Yetersizlik / Şartname',
+  evrak_teminat_eksikligi: 'Evrak / Teminat Eksikliği',
+  asiri_dusuk: 'Aşırı Düşük Teklif',
+  sure_teslimat: 'Teslim Süresi / Lojistik',
+  diger: 'Diğer Neden',
+};
 
 export type ProcurementType =
   | 'acik_ihale'
@@ -77,6 +95,12 @@ export interface Tender {
   status: TenderStatus;
   notes: string;
   checklist: TenderChecklist;
+  winnerCompany?: string;
+  winningPrice?: number;
+  winningCurrency?: CurrencyCode;
+  lossReason?: TenderLossReason | '';
+  lossDetail?: string;
+  resultDate?: string;
   memberIds?: string[];
   createdBy?: string;
   createdByEmail?: string;
@@ -161,6 +185,10 @@ export interface CompanyProfile {
   phone: string;
   email: string;
   defaultReminderDays: number;
+  notificationEmails?: string;
+  whatsappPhone?: string;
+  emailRemindersEnabled?: boolean;
+  reminderLeadDays?: number;
   memberIds?: string[];
   updatedAt?: unknown;
 }
@@ -256,6 +284,10 @@ export type RecycleBinEntityType =
   | 'accounting_company'
   | 'accounting_entry'
   | 'accounting_cheque'
+  | 'accounting_account'
+  | 'accounting_transfer'
+  | 'accounting_recurring'
+  | 'accounting_goal'
   | 'project'
   | 'project_transaction'
   | 'sales_quote';
@@ -303,10 +335,42 @@ export type AccountingPaymentStatus =
   | 'kismi'
   | 'iptal';
 
+export type AccountingEntryCategory =
+  | 'satis_hakedis'
+  | 'mal_alimi'
+  | 'taseron_hizmet'
+  | 'personel_maas'
+  | 'kira_aidat'
+  | 'vergi_sgk'
+  | 'yakit_ulasim'
+  | 'nakliye_lojistik'
+  | 'fatura_abonelik'
+  | 'banka_komisyon'
+  | 'ofis_genel'
+  | 'diger';
+
+export const ACCOUNTING_ENTRY_CATEGORY_LABELS: Record<AccountingEntryCategory, string> = {
+  satis_hakedis: 'Satış / Hakediş Geliri',
+  mal_alimi: 'Mal & Malzeme Alımı',
+  taseron_hizmet: 'Taşeron / Hizmet Alımı',
+  personel_maas: 'Personel & Maaş',
+  kira_aidat: 'Kira & Aidat',
+  vergi_sgk: 'Vergi, SGK & Harç',
+  yakit_ulasim: 'Yakıt & Ulaşım',
+  nakliye_lojistik: 'Nakliye & Lojistik',
+  fatura_abonelik: 'Elektrik, Su, İletişim & Abonelik',
+  banka_komisyon: 'Banka Masrafı & Komisyon',
+  ofis_genel: 'Ofis & Genel Gider',
+  diger: 'Diğer İşlem',
+};
+
 export interface AccountingEntry {
   id: string;
   ownerId: string;
   entryType: AccountingEntryType;
+  category?: AccountingEntryCategory;
+  accountId?: string;
+  accountName?: string;
   companyId: string;
   companyName: string;
   invoiceNo: string;
@@ -336,6 +400,128 @@ export interface AccountingEntry {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type AccountingAccountType = 'kasa' | 'banka' | 'kredi_karti' | 'pos_bloke';
+
+export interface AccountingAccount {
+  id: string;
+  ownerId: string;
+  name: string;
+  accountType: AccountingAccountType;
+  currency: CurrencyCode;
+  openingBalance: number;
+  creditLimit: number;
+  bankName: string;
+  iban: string;
+  isDefault: boolean;
+  lastCountedBalance: number;
+  lastCountedAt: string; // YYYY-MM-DD or ""
+  lastCountDiff: number;
+  notes: string;
+  memberIds?: string[];
+  createdBy?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const ACCOUNTING_ACCOUNT_TYPE_LABELS: Record<AccountingAccountType, string> = {
+  kasa: 'Nakit Kasa',
+  banka: 'Banka Hesabı',
+  kredi_karti: 'Şirket Kredi Kartı',
+  pos_bloke: 'POS / Bloke Hesap',
+};
+
+export interface AccountingTransfer {
+  id: string;
+  ownerId: string;
+  fromAccountId: string;
+  fromAccountName: string;
+  toAccountId: string;
+  toAccountName: string;
+  amount: number;
+  feeAmount: number;
+  currency: CurrencyCode;
+  transferDate: string; // YYYY-MM-DD
+  description: string;
+  memberIds?: string[];
+  createdBy?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AccountingRecurringDirection = 'gelir' | 'gider';
+export type AccountingRecurringFrequency = 'haftalik' | 'aylik' | 'uc_aylik' | 'yillik';
+
+export interface AccountingRecurring {
+  id: string;
+  ownerId: string;
+  direction: AccountingRecurringDirection;
+  title: string;
+  category: AccountingEntryCategory;
+  companyId: string;
+  companyName: string;
+  accountId: string;
+  accountName: string;
+  amount: number;
+  vatRate: number;
+  currency: CurrencyCode;
+  frequency: AccountingRecurringFrequency;
+  nextDueDate: string; // YYYY-MM-DD
+  lastPaidDate: string; // YYYY-MM-DD or ""
+  remainingInstallments: number; // 0 = continuous, >0 = installments left
+  paymentMethod: AccountingPaymentMethod;
+  isActive: boolean;
+  notes: string;
+  memberIds?: string[];
+  createdBy?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const ACCOUNTING_RECURRING_DIRECTION_LABELS: Record<AccountingRecurringDirection, string> = {
+  gider: 'Düzenli Gider / Taksit',
+  gelir: 'Düzenli Gelir / Kira / Hakediş',
+};
+
+export const ACCOUNTING_RECURRING_FREQUENCY_LABELS: Record<AccountingRecurringFrequency, string> = {
+  haftalik: 'Haftalık',
+  aylik: 'Aylık',
+  uc_aylik: '3 Aylık',
+  yillik: 'Yıllık',
+};
+
+export type AccountingGoalType = 'butce_limiti' | 'birikim_hedefi';
+
+export interface AccountingGoal {
+  id: string;
+  ownerId: string;
+  goalType: AccountingGoalType;
+  title: string;
+  category: AccountingEntryCategory;
+  linkedAccountId: string;
+  targetAmount: number;
+  currentAmount: number;
+  currency: CurrencyCode;
+  targetDate: string; // YYYY-MM-DD or ""
+  notes: string;
+  memberIds?: string[];
+  createdBy?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const ACCOUNTING_GOAL_TYPE_LABELS: Record<AccountingGoalType, string> = {
+  butce_limiti: 'Aylık Kategori Bütçe Limiti',
+  birikim_hedefi: 'Rezerv / Vergi / Birikim Kasası',
+};
 
 export const ACCOUNTING_COMPANY_TYPE_LABELS: Record<AccountingCompanyType, string> = {
   tedarikci: 'Tedarikçi Firma',
@@ -742,6 +928,10 @@ export const RECYCLE_BIN_ENTITY_LABELS: Record<RecycleBinEntityType, string> = {
   accounting_company: 'Cari Firma Kaydı',
   accounting_entry: 'Ön Muhasebe Kaydı',
   accounting_cheque: 'Çek Kaydı',
+  accounting_account: 'Kasa / Banka Hesabı',
+  accounting_transfer: 'Hesaplar Arası Virman',
+  accounting_recurring: 'Düzenli Ödeme Planı',
+  accounting_goal: 'Bütçe / Rezerv Hedefi',
   project: 'Proje Kaydı',
   project_transaction: 'Proje Fatura / Gideri',
   sales_quote: 'Teklif / Proforma Kaydı',
@@ -842,6 +1032,64 @@ export interface UserInvite {
   updatedAt?: unknown;
 }
 
+export type AuditLogEntityType = 'tender' | 'tender_document' | 'company_vault' | 'user';
+
+export type AuditLogAction =
+  | 'create'
+  | 'update'
+  | 'status_change'
+  | 'checklist'
+  | 'doc_upload'
+  | 'doc_verify'
+  | 'doc_delete'
+  | 'delete';
+
+export const AUDIT_ACTION_LABELS: Record<AuditLogAction, string> = {
+  create: 'Yeni Kayıt',
+  update: 'Güncelleme',
+  status_change: 'Durum / Sonuç Değişikliği',
+  checklist: 'Kontrol Listesi',
+  doc_upload: 'Doküman Yükleme',
+  doc_verify: 'Doküman Onayı',
+  doc_delete: 'Doküman Silme',
+  delete: 'Kayıt Silme',
+};
+
+export interface AuditLogChange {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  ownerId: string;
+  tenderId: string;
+  entityType: AuditLogEntityType;
+  entityId: string;
+  entityTitle: string;
+  action: AuditLogAction;
+  summary: string;
+  changes: AuditLogChange[];
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  memberIds?: string[];
+  createdAt?: unknown;
+}
+
+export interface WorkspaceMemberSummary {
+  uid: string;
+  ownerId: string;
+  displayName: string;
+  department: string;
+  role: UserRole;
+  status: UserAuthStatus;
+  memberIds?: string[];
+  updatedAt?: unknown;
+}
+
 export type ActiveView =
   | 'home'
   | 'overview'
@@ -856,6 +1104,7 @@ export type ActiveView =
   | 'vault'
   | 'trash'
   | 'settings'
+  | 'team'
   | 'users';
 
 export const DEFAULT_CHECKLIST: TenderChecklist = {
@@ -881,6 +1130,7 @@ export const STATUS_LABELS: Record<TenderStatus, string> = {
   onay_bekliyor: 'Onay Bekliyor',
   teslim_edildi: 'Teslim Edildi',
   kazanildi: 'Kazanıldı',
+  kaybedildi: 'Kaybedildi',
   sonuclandi: 'Sonuçlandı',
   iptal: 'İptal',
 };
@@ -945,6 +1195,11 @@ export const SCHEMA_LIMITS = {
   PROJECT_CODE_MAX: 32,
   PROJECT_CATEGORY_MAX: 60,
   QUOTE_NUMBER_MAX: 40,
+  ACCOUNT_NAME_MAX: 100,
+  WINNER_COMPANY_MAX: 160,
+  LOSS_DETAIL_MAX: 1000,
+  AUDIT_SUMMARY_MAX: 300,
+  NOTIFICATION_EMAILS_MAX: 300,
   MAX_FILE_BYTES: 10 * 1024 * 1024, // 10 MB
   CHUNK_CHAR_SIZE: 450000,
 } as const;

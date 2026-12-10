@@ -1,13 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Calculator,
+  CalendarClock,
   CheckCircle2,
   Download,
   Edit3,
   ExternalLink,
+  FileDown,
   FileSpreadsheet,
+  FileText,
   Landmark,
+  LayoutDashboard,
+  LayoutGrid,
+  List,
+  Loader2,
   Lock,
   Maximize2,
   Package,
@@ -17,31 +24,51 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  Wallet,
   BarChart3,
 } from 'lucide-react';
 import {
   ACCOUNTING_CHEQUE_DIRECTION_LABELS,
   ACCOUNTING_CHEQUE_STATUS_LABELS,
   ACCOUNTING_COMPANY_TYPE_LABELS,
+  ACCOUNTING_ENTRY_CATEGORY_LABELS,
   ACCOUNTING_ENTRY_TYPE_LABELS,
   ACCOUNTING_PAYMENT_METHOD_LABELS,
   ACCOUNTING_PAYMENT_STATUS_LABELS,
+  AccountingAccount,
   AccountingCheque,
   AccountingChequeDirection,
   AccountingChequeStatus,
   AccountingCompany,
   AccountingEntry,
+  AccountingEntryCategory,
   AccountingEntryType,
+  AccountingGoal,
   AccountingPaymentStatus,
+  AccountingRecurring,
+  AccountingTransfer,
   BidProduct,
   CurrencyCode,
   isOwnRecord,
   Tender,
 } from '../types/tender';
+import {
+  AccountingAccountInput,
+  AccountingGoalInput,
+  AccountingRecurringInput,
+  AccountingTransferInput,
+} from '../services/firestoreService';
+import { inferEntryCategory } from '../lib/accountingUtils';
+import { downloadCompanyStatementPdf } from '../lib/accountingReportPdf';
 import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
+import { trEquals, trIncludes, trLower } from '../lib/turkishSearch';
 import { BidProductPrefill } from './BidProductFormModal';
 import { AccountingEntryPrefill } from './AccountingEntryModal';
 import { AccountingChequePrefill } from './AccountingChequeModal';
+import { AccountingDashboardSection } from './AccountingDashboardSection';
+import { AccountingAccountsSection } from './AccountingAccountsSection';
+import { AccountingRecurringAndGoalsSection } from './AccountingRecurringAndGoalsSection';
+import { AccountingCompanyStatementModal } from './AccountingCompanyStatementModal';
 import { AccountingReportsSection } from './AccountingReportsSection';
 import {
   InvoicePdfImportModal,
@@ -50,7 +77,10 @@ import {
 } from './InvoicePdfImportModal';
 
 type AccountingSubTab =
+  | 'dashboard'
+  | 'accounts'
   | 'entries'
+  | 'recurring_goals'
   | 'cheques'
   | 'companies'
   | 'reports'
@@ -61,6 +91,10 @@ interface AccountingViewProps {
   currentUid: string;
   companyName?: string;
   ownTaxNumber?: string;
+  accounts: AccountingAccount[];
+  transfers: AccountingTransfer[];
+  recurring: AccountingRecurring[];
+  goals: AccountingGoal[];
   companies: AccountingCompany[];
   entries: AccountingEntry[];
   cheques: AccountingCheque[];
@@ -72,6 +106,7 @@ interface AccountingViewProps {
   onImportInvoicePdf: (payload: InvoicePdfImportPayload) => Promise<InvoicePdfImportResult>;
   onViewEntry: (entry: AccountingEntry) => void;
   onEditEntry: (entry: AccountingEntry) => void;
+  onQuickPayEntry: (entry: AccountingEntry) => void;
   onMarkEntryPaid: (entry: AccountingEntry) => Promise<void> | void;
   onDeleteEntry: (entry: AccountingEntry) => Promise<void> | void;
   onNewCheque: (prefill?: AccountingChequePrefill) => void;
@@ -90,17 +125,45 @@ interface AccountingViewProps {
   onAddProductForAnotherCompany: (tenderId: string, prefill: BidProductPrefill) => void;
   onSelectTenderId: (tenderId: string) => void;
   onViewProduct: (product: BidProduct) => void;
+  onSaveAccount: (data: AccountingAccountInput, editingId?: string) => Promise<void>;
+  onReconcileAccount: (
+    account: AccountingAccount,
+    countedBalance: number,
+    expectedBalance: number,
+    reconcileDate: string,
+    notes: string
+  ) => Promise<void>;
+  onDeleteAccount: (account: AccountingAccount) => Promise<void>;
+  onCreateTransfer: (data: AccountingTransferInput) => Promise<void>;
+  onDeleteTransfer: (transfer: AccountingTransfer) => Promise<void>;
+  onSaveRecurring: (data: AccountingRecurringInput, editingId?: string) => Promise<void>;
+  onProcessRecurring: (rec: AccountingRecurring) => Promise<void>;
+  onDeleteRecurring: (rec: AccountingRecurring) => Promise<void>;
+  onSaveGoal: (data: AccountingGoalInput, editingId?: string) => Promise<void>;
+  onAdjustGoalAmount: (goal: AccountingGoal, nextAmount: number) => Promise<void>;
+  onDeleteGoal: (goal: AccountingGoal) => Promise<void>;
 }
 
 const CURRENCIES: CurrencyCode[] = ['TRY', 'USD', 'EUR'];
 
+type CompanyViewMode = 'cards' | 'list';
+const COMPANIES_VIEW_MODE_STORAGE_KEY = 'tiniatech_accounting_companies_view_mode';
+
+function loadInitialCompaniesViewMode(): CompanyViewMode {
+  try {
+    const saved = localStorage.getItem(COMPANIES_VIEW_MODE_STORAGE_KEY);
+    return saved === 'list' ? 'list' : 'cards';
+  } catch {
+    return 'cards';
+  }
+}
+
 function normalizeKey(val: string): string {
-  return (val || '')
-    .toLowerCase()
+  return trLower(val)
+    .replace(/ı/g, 'i')
     .replace(/ğ/g, 'g')
     .replace(/ü/g, 'u')
     .replace(/ş/g, 's')
-    .replace(/ı/g, 'i')
     .replace(/ö/g, 'o')
     .replace(/ç/g, 'c')
     .replace(/[^a-z0-9]/g, '');
@@ -110,6 +173,10 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
   currentUid,
   companyName,
   ownTaxNumber,
+  accounts,
+  transfers,
+  recurring,
+  goals,
   companies,
   entries,
   cheques,
@@ -121,6 +188,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
   onImportInvoicePdf,
   onViewEntry,
   onEditEntry,
+  onQuickPayEntry,
   onMarkEntryPaid,
   onDeleteEntry,
   onNewCheque,
@@ -135,10 +203,25 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
   onAddProductForAnotherCompany,
   onSelectTenderId,
   onViewProduct,
+  onSaveAccount,
+  onReconcileAccount,
+  onDeleteAccount,
+  onCreateTransfer,
+  onDeleteTransfer,
+  onSaveRecurring,
+  onProcessRecurring,
+  onDeleteRecurring,
+  onSaveGoal,
+  onAdjustGoalAmount,
+  onDeleteGoal,
 }) => {
-  const [subTab, setSubTab] = useState<AccountingSubTab>('entries');
+  const [subTab, setSubTab] = useState<AccountingSubTab>('dashboard');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | AccountingEntryType>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | AccountingEntryCategory>('all');
+  const [accountFilter, setAccountFilter] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountingPaymentStatus>('all');
   const [chequeDirectionFilter, setChequeDirectionFilter] = useState<
     'all' | AccountingChequeDirection
@@ -150,8 +233,63 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
   const [currencyFilter, setCurrencyFilter] = useState<'all' | CurrencyCode>('all');
   const [importingCompanies, setImportingCompanies] = useState(false);
   const [pdfImportModalOpen, setPdfImportModalOpen] = useState(false);
+  const [accountModalSignal, setAccountModalSignal] = useState(0);
+  const [transferModalSignal, setTransferModalSignal] = useState(0);
+  const [statementCompany, setStatementCompany] = useState<AccountingCompany | null>(null);
+  const [companiesViewMode, setCompaniesViewMode] = useState<CompanyViewMode>(() =>
+    loadInitialCompaniesViewMode()
+  );
+  const [exportingCompanyPdfKey, setExportingCompanyPdfKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleChangeCompaniesViewMode = (mode: CompanyViewMode) => {
+    setCompaniesViewMode(mode);
+    try {
+      localStorage.setItem(COMPANIES_VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleQuickCompanyStatementPdf = async (
+    company: AccountingCompany,
+    totalsByCurrency: Record<CurrencyCode, { debt: number; credit: number; txCount: number }>
+  ) => {
+    const preferredCurrency =
+      CURRENCIES.find(
+        (c) =>
+          totalsByCurrency[c].debt > 0 ||
+          totalsByCurrency[c].credit > 0 ||
+          totalsByCurrency[c].txCount > 0
+      ) || 'TRY';
+    const key = company.id || company.name;
+    setExportingCompanyPdfKey(key);
+    setErrorMsg(null);
+    try {
+      await downloadCompanyStatementPdf({
+        ownCompanyName: companyName,
+        company,
+        entries,
+        cheques,
+        currency: preferredCurrency,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Cari ekstre PDF indirilemedi.');
+    } finally {
+      setExportingCompanyPdfKey(null);
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'accounts' && (accountModalSignal > 0 || transferModalSignal > 0)) {
+      const t = setTimeout(() => {
+        setAccountModalSignal(0);
+        setTransferModalSignal(0);
+      }, 60);
+      return () => clearTimeout(t);
+    }
+  }, [subTab, accountModalSignal, transferModalSignal]);
 
   // KPI Özetleri (Para birimi bazlı)
   const kpiSummary = useMemo(() => {
@@ -209,24 +347,27 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
   // Ürünlerden aktarılabilir yeni tedarikçi/firma isimleri
   const missingProductCompanies = useMemo(() => {
-    const existingLower = new Set(companies.map((c) => c.name.trim().toLowerCase()));
+    const existingLower = new Set(companies.map((c) => trLower(c.name.trim())));
     const missing = new Map<string, string>();
     for (const p of bidProducts) {
       const trimmed = p.supplierCompany.trim();
-      if (trimmed && !existingLower.has(trimmed.toLowerCase())) {
-        missing.set(trimmed.toLowerCase(), trimmed);
+      const key = trLower(trimmed);
+      if (trimmed && !existingLower.has(key)) {
+        missing.set(key, trimmed);
       }
     }
     for (const e of entries) {
       const trimmed = e.companyName.trim();
-      if (trimmed && !existingLower.has(trimmed.toLowerCase())) {
-        missing.set(trimmed.toLowerCase(), trimmed);
+      const key = trLower(trimmed);
+      if (trimmed && !existingLower.has(key)) {
+        missing.set(key, trimmed);
       }
     }
     for (const q of cheques) {
       const trimmed = q.companyName.trim();
-      if (trimmed && !existingLower.has(trimmed.toLowerCase())) {
-        missing.set(trimmed.toLowerCase(), trimmed);
+      const key = trLower(trimmed);
+      if (trimmed && !existingLower.has(key)) {
+        missing.set(key, trimmed);
       }
     }
     return Array.from(missing.values()).sort((a, b) => a.localeCompare(b, 'tr'));
@@ -271,7 +412,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
   // Filtrelenmiş çekler
   const filteredCheques = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return cheques.filter((ch) => {
       if (chequeDirectionFilter !== 'all' && ch.direction !== chequeDirectionFilter) {
         return false;
@@ -280,20 +421,17 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         return false;
       }
       if (currencyFilter !== 'all' && ch.currency !== currencyFilter) return false;
-      if (
-        companyFilter !== 'all' &&
-        ch.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(ch.companyName, companyFilter)) {
         return false;
       }
       if (!q) return true;
       return (
-        ch.chequeNo.toLowerCase().includes(q) ||
-        ch.bankName.toLowerCase().includes(q) ||
-        ch.companyName.toLowerCase().includes(q) ||
-        ch.drawerName.toLowerCase().includes(q) ||
-        ch.endorsedTo.toLowerCase().includes(q) ||
-        ch.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(ch.chequeNo, q) ||
+        trIncludes(ch.bankName, q) ||
+        trIncludes(ch.companyName, q) ||
+        trIncludes(ch.drawerName, q) ||
+        trIncludes(ch.endorsedTo, q) ||
+        trIncludes(ch.tenderTrackingCode, q)
       );
     });
   }, [
@@ -307,51 +445,62 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
   // Filtrelenmiş işlemler
   const filteredEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return entries.filter((e) => {
       if (typeFilter !== 'all' && e.entryType !== typeFilter) return false;
+      if (categoryFilter !== 'all' && inferEntryCategory(e) !== categoryFilter) return false;
+      if (accountFilter !== 'all' && (e.accountId || '') !== accountFilter) return false;
+      if (dateFrom && (e.entryDate || '') < dateFrom) return false;
+      if (dateTo && (e.entryDate || '') > dateTo) return false;
       if (statusFilter !== 'all' && e.paymentStatus !== statusFilter) return false;
       if (currencyFilter !== 'all' && e.currency !== currencyFilter) return false;
-      if (
-        companyFilter !== 'all' &&
-        e.companyName.trim().toLowerCase() !== companyFilter.trim().toLowerCase()
-      ) {
+      if (companyFilter !== 'all' && !trEquals(e.companyName, companyFilter)) {
         return false;
       }
       if (!q) return true;
       return (
-        e.title.toLowerCase().includes(q) ||
-        e.companyName.toLowerCase().includes(q) ||
-        e.invoiceNo.toLowerCase().includes(q) ||
-        e.stockNumber.toLowerCase().includes(q) ||
-        e.partNumber.toLowerCase().includes(q) ||
-        e.tenderTrackingCode.toLowerCase().includes(q)
+        trIncludes(e.title, q) ||
+        trIncludes(e.companyName, q) ||
+        trIncludes(e.invoiceNo, q) ||
+        trIncludes(e.accountName || '', q) ||
+        trIncludes(e.stockNumber, q) ||
+        trIncludes(e.partNumber, q) ||
+        trIncludes(e.tenderTrackingCode, q)
       );
     });
-  }, [entries, search, typeFilter, statusFilter, companyFilter, currencyFilter]);
+  }, [
+    entries,
+    search,
+    typeFilter,
+    categoryFilter,
+    accountFilter,
+    dateFrom,
+    dateTo,
+    statusFilter,
+    companyFilter,
+    currencyFilter,
+  ]);
 
   // Cari Firmalar için canlı bakiye hesaplaması
   const companyLedgers = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return companies
       .filter((c) => {
         if (!q) return true;
         return (
-          c.name.toLowerCase().includes(q) ||
-          c.taxNumber.toLowerCase().includes(q) ||
-          c.contactPerson.toLowerCase().includes(q)
+          trIncludes(c.name, q) ||
+          trIncludes(c.taxNumber, q) ||
+          trIncludes(c.contactPerson, q)
         );
       })
       .map((company) => {
-        const lowerName = company.name.trim().toLowerCase();
         const relatedEntries = entries.filter(
           (e) =>
             e.paymentStatus !== 'iptal' &&
-            (e.companyId === company.id ||
-              e.companyName.trim().toLowerCase() === lowerName)
+            (e.companyId === company.id || trEquals(e.companyName, company.name))
         );
-        const relatedProducts = bidProducts.filter(
-          (p) => p.supplierCompany.trim().toLowerCase() === lowerName
+        const relatedProducts = bidProducts.filter((p) =>
+          trEquals(p.supplierCompany, company.name)
         );
 
         const totalsByCurrency: Record<
@@ -385,7 +534,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
   // Ürün Bazlı Çoklu Firma Karşılaştırması (BidProducts + Alış Faturaları birleşik)
   const productComparisonGroups = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
 
     interface VendorQuoteItem {
       source: 'product' | 'accounting';
@@ -441,9 +590,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         if (!existing.partNumber && partNumber) existing.partNumber = partNumber;
         if (!existing.tenderId && tenderId) existing.tenderId = tenderId;
         if (
-          !existing.uniqueCompanies.some(
-            (c) => c.toLowerCase() === item.companyName.toLowerCase()
-          )
+          !existing.uniqueCompanies.some((c) => trEquals(c, item.companyName))
         ) {
           existing.uniqueCompanies.push(item.companyName);
         }
@@ -483,10 +630,10 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       .filter((g) => {
         if (!q) return true;
         return (
-          g.displayName.toLowerCase().includes(q) ||
-          g.stockNumber.toLowerCase().includes(q) ||
-          g.partNumber.toLowerCase().includes(q) ||
-          g.uniqueCompanies.some((c) => c.toLowerCase().includes(q))
+          trIncludes(g.displayName, q) ||
+          trIncludes(g.stockNumber, q) ||
+          trIncludes(g.partNumber, q) ||
+          g.uniqueCompanies.some((c) => trIncludes(c, q))
         );
       })
       .sort((a, b) => {
@@ -499,14 +646,14 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
   // İhale Kâr / Maliyet Özeti
   const tenderFinancials = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return tenders
       .filter((t) => {
         if (!q) return true;
         return (
-          t.title.toLowerCase().includes(q) ||
-          t.trackingCode.toLowerCase().includes(q) ||
-          t.authority.toLowerCase().includes(q)
+          trIncludes(t.title, q) ||
+          trIncludes(t.trackingCode, q) ||
+          trIncludes(t.authority, q)
         );
       })
       .map((tender) => {
@@ -738,7 +885,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {subTab !== 'reports' && (
+            {(subTab === 'entries' || subTab === 'cheques') && (
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -793,9 +940,16 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#DCE3EC]">
           {(
             [
+              { id: 'dashboard', label: 'Genel Özet', icon: LayoutDashboard },
+              { id: 'accounts', label: `Kasa & Banka (${accounts.length})`, icon: Wallet },
               { id: 'entries', label: `İşlemler & Faturalar (${entries.length})`, icon: Receipt },
-              { id: 'cheques', label: `Çekler (${cheques.length})`, icon: Landmark },
+              {
+                id: 'recurring_goals',
+                label: `Düzenli & Bütçe (${recurring.length + goals.length})`,
+                icon: CalendarClock,
+              },
               { id: 'companies', label: `Cari Firmalar (${companies.length})`, icon: Building2 },
+              { id: 'cheques', label: `Çekler (${cheques.length})`, icon: Landmark },
               { id: 'reports', label: 'Raporlar', icon: BarChart3 },
               {
                 id: 'product_comparison',
@@ -834,27 +988,124 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         </div>
 
         {/* Arama ve Filtre Çubuğu */}
-        {subTab !== 'reports' && (
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#868686] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                subTab === 'cheques'
-                  ? 'Çek no, banka adı, firma, keşideci veya ciro edilen ara...'
-                  : subTab === 'companies'
-                  ? 'Firma ünvanı, vergi no veya yetkili kişi ara...'
-                  : subTab === 'product_comparison'
-                  ? 'Ürün adı, stok/parça no veya tedarikçi firma ara...'
-                  : subTab === 'tender_profit'
-                  ? 'İhale takip kodu, kurum veya başlık ara...'
-                  : 'Firma, ürün/açıklama, belge no, stok veya parça no ara...'
-              }
-              className="w-full min-h-[42px] pl-10 pr-4 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
-            />
+        {subTab !== 'dashboard' &&
+          subTab !== 'accounts' &&
+          subTab !== 'recurring_goals' &&
+          subTab !== 'reports' && (
+        <div className="space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#868686] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  subTab === 'cheques'
+                    ? 'Çek no, banka adı, firma, keşideci veya ciro edilen ara...'
+                    : subTab === 'companies'
+                    ? 'Firma ünvanı, vergi no veya yetkili kişi ara...'
+                    : subTab === 'product_comparison'
+                    ? 'Ürün adı, stok/parça no veya tedarikçi firma ara...'
+                    : subTab === 'tender_profit'
+                    ? 'İhale takip kodu, kurum veya başlık ara...'
+                    : 'Firma, ürün/açıklama, belge no, kasa/banka, stok veya parça no ara...'
+                }
+                className="w-full min-h-[42px] pl-10 pr-4 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              />
+            </div>
+
+            {subTab === 'companies' && (
+              <div
+                className="flex items-center gap-1 p-1 bg-[#F3F6FA] rounded-lg shrink-0 self-start lg:self-auto"
+                role="group"
+                aria-label="Cari Firmalar Görünüm Seçeneği"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleChangeCompaniesViewMode('cards')}
+                  aria-pressed={companiesViewMode === 'cards'}
+                  className={`min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    companiesViewMode === 'cards'
+                      ? 'bg-white text-[#0B2239] shadow-xs'
+                      : 'text-[#4E5D6C] hover:text-[#0B2239]'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Kartlar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeCompaniesViewMode('list')}
+                  aria-pressed={companiesViewMode === 'list'}
+                  className={`min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    companiesViewMode === 'list'
+                      ? 'bg-white text-[#0B2239] shadow-xs'
+                      : 'text-[#4E5D6C] hover:text-[#0B2239]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>Liste</span>
+                </button>
+              </div>
+            )}
+
+            {subTab === 'cheques' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={chequeDirectionFilter}
+                  onChange={(e) =>
+                    setChequeDirectionFilter(e.target.value as 'all' | AccountingChequeDirection)
+                  }
+                  className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
+                >
+                  <option value="all">Tüm Çekler (Alınan &amp; Verilen)</option>
+                  <option value="alinan">Alınan Çekler</option>
+                  <option value="verilen">Verilen Çekler</option>
+                </select>
+
+                <select
+                  value={companyFilter}
+                  onChange={(e) => setCompanyFilter(e.target.value)}
+                  className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239] max-w-[200px]"
+                >
+                  <option value="all">Tüm Firmalar</option>
+                  {allCompanyNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={chequeStatusFilter}
+                  onChange={(e) =>
+                    setChequeStatusFilter(e.target.value as 'all' | AccountingChequeStatus)
+                  }
+                  className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
+                >
+                  <option value="all">Tüm Çek Durumları</option>
+                  {(
+                    Object.keys(ACCOUNTING_CHEQUE_STATUS_LABELS) as AccountingChequeStatus[]
+                  ).map((st) => (
+                    <option key={st} value={st}>
+                      {ACCOUNTING_CHEQUE_STATUS_LABELS[st]}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={currencyFilter}
+                  onChange={(e) => setCurrencyFilter(e.target.value as 'all' | CurrencyCode)}
+                  className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
+                >
+                  <option value="all">Tüm Dövizler</option>
+                  <option value="TRY">TRY</option>
+                  <option value="USD">USD</option>
+                  <option value="EUR">EUR</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {subTab === 'entries' && (
@@ -862,7 +1113,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
               <select
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value as 'all' | AccountingEntryType)}
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
               >
                 <option value="all">Tüm İşlem Türleri</option>
                 {(Object.keys(ACCOUNTING_ENTRY_TYPE_LABELS) as AccountingEntryType[]).map(
@@ -875,9 +1126,39 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
               </select>
 
               <select
+                value={categoryFilter}
+                onChange={(e) =>
+                  setCategoryFilter(e.target.value as 'all' | AccountingEntryCategory)
+                }
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
+              >
+                <option value="all">Tüm Kategoriler</option>
+                {(
+                  Object.keys(ACCOUNTING_ENTRY_CATEGORY_LABELS) as AccountingEntryCategory[]
+                ).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {ACCOUNTING_ENTRY_CATEGORY_LABELS[cat]}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={accountFilter}
+                onChange={(e) => setAccountFilter(e.target.value)}
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239] max-w-[190px]"
+              >
+                <option value="all">Tüm Kasa &amp; Bankalar</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.currency})
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={companyFilter}
                 onChange={(e) => setCompanyFilter(e.target.value)}
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239] max-w-[200px]"
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239] max-w-[190px]"
               >
                 <option value="all">Tüm Firmalar</option>
                 {allCompanyNames.map((name) => (
@@ -892,7 +1173,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                 onChange={(e) =>
                   setStatusFilter(e.target.value as 'all' | AccountingPaymentStatus)
                 }
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
               >
                 <option value="all">Tüm Durumlar</option>
                 {(
@@ -907,70 +1188,59 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
               <select
                 value={currencyFilter}
                 onChange={(e) => setCurrencyFilter(e.target.value as 'all' | CurrencyCode)}
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
+                className="min-h-[40px] px-3 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
               >
                 <option value="all">Tüm Dövizler</option>
                 <option value="TRY">TRY</option>
                 <option value="USD">USD</option>
                 <option value="EUR">EUR</option>
               </select>
-            </div>
-          )}
 
-          {subTab === 'cheques' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={chequeDirectionFilter}
-                onChange={(e) =>
-                  setChequeDirectionFilter(e.target.value as 'all' | AccountingChequeDirection)
-                }
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
-              >
-                <option value="all">Tüm Çekler (Alınan &amp; Verilen)</option>
-                <option value="alinan">Alınan Çekler</option>
-                <option value="verilen">Verilen Çekler</option>
-              </select>
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  aria-label="Başlangıç tarihi"
+                  className="min-h-[40px] px-2.5 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
+                />
+                <span className="text-xs text-[#4E5D6C]">—</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  aria-label="Bitiş tarihi"
+                  className="min-h-[40px] px-2.5 py-1.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
+                />
+              </div>
 
-              <select
-                value={companyFilter}
-                onChange={(e) => setCompanyFilter(e.target.value)}
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239] max-w-[200px]"
-              >
-                <option value="all">Tüm Firmalar</option>
-                {allCompanyNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={chequeStatusFilter}
-                onChange={(e) =>
-                  setChequeStatusFilter(e.target.value as 'all' | AccountingChequeStatus)
-                }
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-medium text-[#0B2239]"
-              >
-                <option value="all">Tüm Çek Durumları</option>
-                {(
-                  Object.keys(ACCOUNTING_CHEQUE_STATUS_LABELS) as AccountingChequeStatus[]
-                ).map((st) => (
-                  <option key={st} value={st}>
-                    {ACCOUNTING_CHEQUE_STATUS_LABELS[st]}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={currencyFilter}
-                onChange={(e) => setCurrencyFilter(e.target.value as 'all' | CurrencyCode)}
-                className="min-h-[42px] px-3 py-2 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg text-xs font-mono text-[#0B2239]"
-              >
-                <option value="all">Tüm Dövizler</option>
-                <option value="TRY">TRY</option>
-                <option value="USD">USD</option>
-                <option value="EUR">EUR</option>
-              </select>
+              {(typeFilter !== 'all' ||
+                categoryFilter !== 'all' ||
+                accountFilter !== 'all' ||
+                companyFilter !== 'all' ||
+                statusFilter !== 'all' ||
+                currencyFilter !== 'all' ||
+                dateFrom !== '' ||
+                dateTo !== '' ||
+                search !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setTypeFilter('all');
+                    setCategoryFilter('all');
+                    setAccountFilter('all');
+                    setCompanyFilter('all');
+                    setStatusFilter('all');
+                    setCurrencyFilter('all');
+                    setDateFrom('');
+                    setDateTo('');
+                  }}
+                  className="min-h-[40px] px-3 bg-white border border-[#DCE3EC] hover:bg-[#F3F6FA] text-xs font-semibold text-[#0066B3] rounded-lg cursor-pointer"
+                >
+                  Filtreleri Temizle
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -994,6 +1264,81 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         >
           {errorMsg}
         </div>
+      )}
+
+      {/* SEKME 0: Genel Özet (esfamOS Komuta Merkezi) */}
+      {subTab === 'dashboard' && (
+        <AccountingDashboardSection
+          accounts={accounts}
+          entries={entries}
+          transfers={transfers}
+          recurring={recurring}
+          goals={goals}
+          cheques={cheques}
+          canManageAccounting={canManageAccounting}
+          onNewEntry={(prefill) => onNewEntry(prefill || undefined)}
+          onOpenTransferModal={() => {
+            setTransferModalSignal((n) => n + 1);
+            setSubTab('accounts');
+          }}
+          onOpenNewAccount={() => {
+            setAccountModalSignal((n) => n + 1);
+            setSubTab('accounts');
+          }}
+          onOpenPdfImport={() => setPdfImportModalOpen(true)}
+          onNavigateSubTab={(tab) => setSubTab(tab)}
+          onFilterByAccount={(accountId) => {
+            setAccountFilter(accountId);
+            setTypeFilter('all');
+            setStatusFilter('all');
+            setSubTab('entries');
+          }}
+          onViewEntry={onViewEntry}
+          onProcessRecurring={onProcessRecurring}
+        />
+      )}
+
+      {/* SEKME 0B: Kasa, Banka, Kredi Kartları & Virman */}
+      {subTab === 'accounts' && (
+        <AccountingAccountsSection
+          currentUid={currentUid}
+          accounts={accounts}
+          entries={entries}
+          transfers={transfers}
+          canManageAccounting={canManageAccounting}
+          externalOpenAccountModalSignal={accountModalSignal}
+          externalOpenTransferModalSignal={transferModalSignal}
+          onSaveAccount={onSaveAccount}
+          onReconcileAccount={onReconcileAccount}
+          onDeleteAccount={onDeleteAccount}
+          onCreateTransfer={onCreateTransfer}
+          onDeleteTransfer={onDeleteTransfer}
+          onViewAccountEntries={(accountId) => {
+            setAccountFilter(accountId);
+            setTypeFilter('all');
+            setStatusFilter('all');
+            setSubTab('entries');
+          }}
+        />
+      )}
+
+      {/* SEKME 0C: Düzenli Ödemeler, Taksitler & Bütçe Hedefleri */}
+      {subTab === 'recurring_goals' && (
+        <AccountingRecurringAndGoalsSection
+          currentUid={currentUid}
+          recurring={recurring}
+          goals={goals}
+          entries={entries}
+          accounts={accounts}
+          companies={companies}
+          canManageAccounting={canManageAccounting}
+          onSaveRecurring={onSaveRecurring}
+          onProcessRecurring={onProcessRecurring}
+          onDeleteRecurring={onDeleteRecurring}
+          onSaveGoal={onSaveGoal}
+          onAdjustGoalAmount={onAdjustGoalAmount}
+          onDeleteGoal={onDeleteGoal}
+        />
       )}
 
       {/* SEKME 1: İşlemler & Faturalar */}
@@ -1068,7 +1413,10 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
 
                           <td className="py-3.5 px-4 align-top max-w-[230px]">
                             <div className="font-semibold text-[#0066B3]">
-                              {ACCOUNTING_ENTRY_TYPE_LABELS[entry.entryType]}
+                              {ACCOUNTING_ENTRY_TYPE_LABELS[entry.entryType]} ·{' '}
+                              <span className="text-[#4E5D6C] font-medium">
+                                {ACCOUNTING_ENTRY_CATEGORY_LABELS[inferEntryCategory(entry)]}
+                              </span>
                             </div>
                             <div
                               className="font-bold text-[#0B2239] mt-0.5 truncate"
@@ -1076,6 +1424,11 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                             >
                               {entry.companyName}
                             </div>
+                            {entry.accountName && (
+                              <div className="text-[11px] text-[#4E5D6C] mt-0.5 truncate">
+                                Hesap: {entry.accountName}
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3.5 px-4 align-top max-w-sm">
@@ -1166,14 +1519,24 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                                 <>
                                   {(entry.paymentStatus === 'bekliyor' ||
                                     entry.paymentStatus === 'kismi') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onMarkEntryPaid(entry)}
-                                      title="Ödendi Olarak İşaretle"
-                                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#007A53]/20 text-[#007A53] rounded-md cursor-pointer"
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5" />
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => onQuickPayEntry(entry)}
+                                        title="Kasa / Bankadan Öde veya Tahsil Et"
+                                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#0066B3]/15 text-[#0066B3] rounded-md cursor-pointer"
+                                      >
+                                        <Wallet className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => onMarkEntryPaid(entry)}
+                                        title="Hızlı Ödendi Olarak İşaretle"
+                                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#007A53]/20 text-[#007A53] rounded-md cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
                                   )}
                                   <button
                                     type="button"
@@ -1609,6 +1972,197 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                 </button>
               )}
             </div>
+          ) : companiesViewMode === 'list' ? (
+            <section className="bg-white border border-[#DCE3EC] rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#0B2239] text-slate-200 border-b border-[#DCE3EC] font-semibold">
+                      <th className="py-3 px-4">Cari Firma</th>
+                      <th className="py-3 px-4">Vergi / İletişim / IBAN</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Hareket</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Borç</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Alacak</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Net Bakiye</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">İşlemler</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE3EC]">
+                    {companyLedgers.map(({ company, txCount, productCount, totalsByCurrency }) => {
+                      const canDeleteOwn =
+                        canManageAccounting && isOwnRecord(company, currentUid);
+                      const activeCurs = CURRENCIES.filter(
+                        (c) =>
+                          totalsByCurrency[c].debt > 0 ||
+                          totalsByCurrency[c].credit > 0 ||
+                          totalsByCurrency[c].txCount > 0
+                      );
+                      const rowKey = company.id || company.name;
+                      const isExportingPdf = exportingCompanyPdfKey === rowKey;
+                      return (
+                        <tr key={company.id} className="hover:bg-[#F3F6FA]/60">
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-bold text-[#0B2239]">{company.name}</div>
+                            <div className="text-[11px] font-semibold text-[#0066B3] mt-0.5">
+                              {ACCOUNTING_COMPANY_TYPE_LABELS[company.companyType]}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-[#4E5D6C] space-y-0.5 max-w-xs">
+                            {(company.taxOffice || company.taxNumber) && (
+                              <div>
+                                {company.taxOffice}
+                                {company.taxOffice && company.taxNumber ? ' · ' : ''}
+                                {company.taxNumber && (
+                                  <span className="font-mono">VKN: {company.taxNumber}</span>
+                                )}
+                              </div>
+                            )}
+                            {(company.contactPerson || company.phone) && (
+                              <div>
+                                {company.contactPerson}
+                                {company.contactPerson && company.phone ? ' · ' : ''}
+                                <span className="font-mono">{company.phone}</span>
+                              </div>
+                            )}
+                            {company.iban && (
+                              <div className="font-mono text-[11px] truncate">{company.iban}</div>
+                            )}
+                            {!company.taxOffice &&
+                              !company.taxNumber &&
+                              !company.contactPerson &&
+                              !company.phone &&
+                              !company.iban && <span>—</span>}
+                          </td>
+                          <td className="py-3.5 px-4 align-top font-mono tabular-nums text-[#4E5D6C] whitespace-nowrap">
+                            {txCount} işlem · {productCount} ürün
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-right font-mono tabular-nums text-[#0B2239] whitespace-nowrap">
+                            {activeCurs.length === 0 ? (
+                              <span className="text-[#868686]">—</span>
+                            ) : (
+                              activeCurs.map((cur) => (
+                                <div key={cur}>
+                                  {formatCurrency(totalsByCurrency[cur].debt, cur)}
+                                </div>
+                              ))
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-right font-mono tabular-nums text-[#007A53] font-semibold whitespace-nowrap">
+                            {activeCurs.length === 0 ? (
+                              <span className="text-[#868686]">—</span>
+                            ) : (
+                              activeCurs.map((cur) => (
+                                <div key={cur}>
+                                  {formatCurrency(totalsByCurrency[cur].credit, cur)}
+                                </div>
+                              ))
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-right font-mono font-bold tabular-nums whitespace-nowrap">
+                            {activeCurs.length === 0 ? (
+                              <span className="text-[#868686] font-normal">Hareket yok</span>
+                            ) : (
+                              activeCurs.map((cur) => {
+                                const net =
+                                  totalsByCurrency[cur].credit - totalsByCurrency[cur].debt;
+                                return (
+                                  <div
+                                    key={cur}
+                                    className={
+                                      net > 0
+                                        ? 'text-[#007A53]'
+                                        : net < 0
+                                        ? 'text-red-700'
+                                        : 'text-[#0B2239]'
+                                    }
+                                  >
+                                    {formatCurrency(net, cur)}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setStatementCompany(company)}
+                                className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-[#0B2239] hover:bg-[#143252] text-white text-xs font-semibold rounded-md cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-[#34D399]" />
+                                <span>Ekstre</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isExportingPdf}
+                                onClick={() =>
+                                  handleQuickCompanyStatementPdf(company, totalsByCurrency)
+                                }
+                                className="min-h-[34px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] bg-white hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-md cursor-pointer disabled:opacity-60"
+                              >
+                                {isExportingPdf ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FileDown className="w-3.5 h-3.5 text-[#0066B3]" />
+                                )}
+                                <span>Ekstre PDF</span>
+                              </button>
+                              {canManageAccounting && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNewEntry({
+                                        companyId: company.id,
+                                        companyName: company.name,
+                                        entryType:
+                                          company.companyType === 'musteri'
+                                            ? 'satis_faturasi'
+                                            : 'alis_faturasi',
+                                      })
+                                    }
+                                    title="Yeni İşlem Ekle"
+                                    className="min-h-[34px] px-2.5 inline-flex items-center gap-1 bg-[#0066B3] hover:bg-[#00508E] text-white text-xs font-semibold rounded-md cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>İşlem</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditCompany(company)}
+                                    aria-label="Cari Firmayı Düzenle"
+                                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] rounded-md cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  {canDeleteOwn ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteCompany(company)}
+                                      aria-label="Cari Firmayı Sil"
+                                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-red-50 hover:text-red-700 text-[#4E5D6C] rounded-md cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  ) : (
+                                    <span
+                                      title="Yalnızca oluşturan kullanıcı silebilir"
+                                      className="inline-flex items-center justify-center min-w-[28px] text-[#868686]"
+                                    >
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {companyLedgers.map(({ company, txCount, productCount, totalsByCurrency }) => {
@@ -1620,6 +2174,8 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                     totalsByCurrency[c].credit > 0 ||
                     totalsByCurrency[c].txCount > 0
                 );
+                const cardKey = company.id || company.name;
+                const isExportingPdf = exportingCompanyPdfKey === cardKey;
                 return (
                   <article
                     key={company.id}
@@ -1689,6 +2245,29 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => setStatementCompany(company)}
+                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 bg-[#0B2239] hover:bg-[#143252] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-[#34D399]" />
+                              <span>Ekstre</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isExportingPdf}
+                              onClick={() =>
+                                handleQuickCompanyStatementPdf(company, totalsByCurrency)
+                              }
+                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] bg-white hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isExportingPdf ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileDown className="w-3.5 h-3.5 text-[#0066B3]" />
+                              )}
+                              <span>Ekstre PDF</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 onNewEntry({
                                   companyId: company.id,
@@ -1699,7 +2278,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                                       : 'alis_faturasi',
                                 })
                               }
-                              className="min-h-[38px] px-3 inline-flex items-center gap-1.5 bg-[#0066B3] hover:bg-[#00508E] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                              className="min-h-[38px] px-3 inline-flex items-center gap-1.5 bg-[#0066B3] hover:bg-[#00508E] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>İşlem Ekle</span>
@@ -1714,7 +2293,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                                     company.companyType === 'musteri' ? 'alinan' : 'verilen',
                                 })
                               }
-                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer"
+                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                             >
                               <Landmark className="w-3.5 h-3.5 text-[#007A53]" />
                               <span>Çek Ekle</span>
@@ -1724,7 +2303,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onEditCompany(company)}
-                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-medium rounded-lg cursor-pointer"
+                              className="min-h-[38px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               <span>Düzenle</span>
@@ -1749,7 +2328,34 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                           </div>
                         </>
                       ) : (
-                        <span className="text-[11px] text-[#4E5D6C]">Salt okunur</span>
+                        <div className="flex items-center justify-between w-full gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setStatementCompany(company)}
+                              className="min-h-[36px] px-2.5 inline-flex items-center gap-1 bg-[#0B2239] hover:bg-[#143252] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-[#34D399]" />
+                              <span>Cari Ekstre</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isExportingPdf}
+                              onClick={() =>
+                                handleQuickCompanyStatementPdf(company, totalsByCurrency)
+                              }
+                              className="min-h-[36px] px-2.5 inline-flex items-center gap-1 border border-[#DCE3EC] bg-white hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isExportingPdf ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileDown className="w-3.5 h-3.5 text-[#0066B3]" />
+                              )}
+                              <span>Ekstre PDF</span>
+                            </button>
+                          </div>
+                          <span className="text-[11px] text-[#4E5D6C]">Salt okunur</span>
+                        </div>
                       )}
                     </div>
                   </article>
@@ -2035,6 +2641,20 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
           );
           setTimeout(() => setFeedback(null), 6000);
         }}
+      />
+
+      <AccountingCompanyStatementModal
+        ownCompanyName={companyName}
+        company={statementCompany}
+        entries={entries}
+        cheques={cheques}
+        canManageAccounting={canManageAccounting}
+        onClose={() => setStatementCompany(null)}
+        onNewEntryForCompany={(prefill) => {
+          setStatementCompany(null);
+          onNewEntry(prefill);
+        }}
+        onViewEntry={onViewEntry}
       />
     </div>
   );

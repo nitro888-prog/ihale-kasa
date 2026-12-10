@@ -7,7 +7,9 @@ import {
   ProcurementType,
   SCHEMA_LIMITS,
   STATUS_LABELS,
+  TENDER_LOSS_REASON_LABELS,
   Tender,
+  TenderLossReason,
   TenderStatus,
 } from '../types/tender';
 import {
@@ -54,6 +56,18 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   const [currency, setCurrency] = useState<CurrencyCode>(editingTender?.currency || 'TRY');
   const [status, setStatus] = useState<TenderStatus>(editingTender?.status || 'hazirlik');
   const [notes, setNotes] = useState(editingTender?.notes || '');
+  const [winnerCompany, setWinnerCompany] = useState(editingTender?.winnerCompany || '');
+  const [winningPrice, setWinningPrice] = useState(
+    editingTender?.winningPrice ? String(editingTender.winningPrice) : ''
+  );
+  const [winningCurrency, setWinningCurrency] = useState<CurrencyCode>(
+    editingTender?.winningCurrency || editingTender?.currency || 'TRY'
+  );
+  const [lossReason, setLossReason] = useState<TenderLossReason | ''>(
+    editingTender?.lossReason || ''
+  );
+  const [lossDetail, setLossDetail] = useState(editingTender?.lossDetail || '');
+  const [resultDate, setResultDate] = useState(editingTender?.resultDate || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,6 +87,12 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
     setCurrency(editingTender?.currency || 'TRY');
     setStatus(editingTender?.status || 'hazirlik');
     setNotes(editingTender?.notes || '');
+    setWinnerCompany(editingTender?.winnerCompany || '');
+    setWinningPrice(editingTender?.winningPrice ? String(editingTender.winningPrice) : '');
+    setWinningCurrency(editingTender?.winningCurrency || editingTender?.currency || 'TRY');
+    setLossReason(editingTender?.lossReason || '');
+    setLossDetail(editingTender?.lossDetail || '');
+    setResultDate(editingTender?.resultDate || '');
     setError(null);
   }, [open, editingTender, initialDate]);
 
@@ -102,6 +122,12 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
 
     setSubmitting(true);
     setError(null);
+    const isLost = status === 'kaybedildi';
+    const isClosed =
+      status === 'kazanildi' ||
+      status === 'kaybedildi' ||
+      status === 'sonuclandi' ||
+      status === 'iptal';
     try {
       await onSubmit({
         trackingCode: trackingCode.trim(),
@@ -118,6 +144,12 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         status,
         notes: notes.trim(),
         checklist: editingTender?.checklist || { ...DEFAULT_CHECKLIST },
+        winnerCompany: isLost ? winnerCompany.trim() : '',
+        winningPrice: isLost ? Math.max(0, Number(winningPrice) || 0) : 0,
+        winningCurrency: isLost ? winningCurrency : undefined,
+        lossReason: isLost ? lossReason : '',
+        lossDetail: isLost ? lossDetail.trim() : '',
+        resultDate: isClosed ? resultDate || getTodayDateStr() : '',
       });
       onClose();
     } catch (err) {
@@ -297,12 +329,111 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                   </option>
                 ))}
               </select>
-              {(status === 'sonuclandi' || status === 'iptal') && (
+              {status === 'iptal' && (
                 <p className="mt-1 text-[11px] text-amber-700">
-                  Not: Sonuçlandı veya İptal durumu seçildiğinde ihale dosyası güvenlik gereği kilitlenir.
+                  Not: İptal durumu seçildiğinde ihale dosyası salt-okunur kilitlenir (sistem yöneticisi hariç).
                 </p>
               )}
             </div>
+
+            {status === 'kaybedildi' && (
+              <div className="sm:col-span-2 p-4 bg-orange-50/70 border border-orange-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-orange-950">
+                    Kaybedilen İhale · Rakip &amp; Fiyat Bilgileri
+                  </h3>
+                  <span className="text-[11px] text-orange-800">
+                    Sonraki teklif fiyatlamaları için saklanır
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0B2239] mb-1">
+                      Kazanan Firma
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.WINNER_COMPANY_MAX}
+                      placeholder="Örn: ABC Teknoloji A.Ş."
+                      value={winnerCompany}
+                      onChange={(e) => setWinnerCompany(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-orange-200 rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0B2239] mb-1">
+                      Kazanan Teklif Fiyatı
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="0"
+                        value={winningPrice}
+                        onChange={(e) => setWinningPrice(e.target.value)}
+                        className="flex-1 min-h-[40px] px-3 py-1.5 bg-white border border-orange-200 rounded-lg text-sm font-mono tabular-nums text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                      />
+                      <select
+                        value={winningCurrency}
+                        onChange={(e) => setWinningCurrency(e.target.value as CurrencyCode)}
+                        className="w-20 min-h-[40px] px-2 py-1.5 bg-white border border-orange-200 rounded-lg text-xs font-mono text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                      >
+                        <option value="TRY">TRY</option>
+                        <option value="USD">USD</option>
+                        <option value="EUR">EUR</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0B2239] mb-1">
+                      Kaybetme Nedeni
+                    </label>
+                    <select
+                      value={lossReason}
+                      onChange={(e) => setLossReason(e.target.value as TenderLossReason | '')}
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-orange-200 rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    >
+                      <option value="">Seçiniz...</option>
+                      {(Object.keys(TENDER_LOSS_REASON_LABELS) as TenderLossReason[]).map((k) => (
+                        <option key={k} value={k}>
+                          {TENDER_LOSS_REASON_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0B2239] mb-1">
+                      Sonuç Tarihi
+                    </label>
+                    <input
+                      type="date"
+                      value={resultDate}
+                      onChange={(e) => setResultDate(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-orange-200 rounded-lg text-sm font-mono tabular-nums text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#0B2239] mb-1">
+                      Kayıp Detayı / Fiyat Notu
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={SCHEMA_LIMITS.LOSS_DETAIL_MAX}
+                      placeholder="Kazanan firmanın birim fiyat avantajı, teknik eleme gerekçesi vb."
+                      value={lossDetail}
+                      onChange={(e) => setLossDetail(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-white border border-orange-200 rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">

@@ -198,6 +198,20 @@
         "defaultReminderDays": {
           "type": "number"
         },
+        "notificationEmails": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "whatsappPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "emailRemindersEnabled": {
+          "type": "boolean"
+        },
+        "reminderLeadDays": {
+          "type": "number"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -274,7 +288,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["hazirlik", "onay_bekliyor", "teslim_edildi", "kazanildi", "sonuclandi", "iptal"]
+          "enum": ["hazirlik", "onay_bekliyor", "teslim_edildi", "kazanildi", "kaybedildi", "sonuclandi", "iptal"]
         },
         "notes": {
           "type": "string",
@@ -282,6 +296,29 @@
         },
         "checklist": {
           "type": "object"
+        },
+        "winnerCompany": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "winningPrice": {
+          "type": "number"
+        },
+        "winningCurrency": {
+          "type": "string",
+          "enum": ["", "TRY", "USD", "EUR"]
+        },
+        "lossReason": {
+          "type": "string",
+          "enum": ["", "fiyat_yuksekligi", "teknik_yetersizlik", "evrak_teminat_eksikligi", "asiri_dusuk", "sure_teslimat", "diger"]
+        },
+        "lossDetail": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "resultDate": {
+          "type": "string",
+          "maxLength": 10
         },
         "createdBy": {
           "type": "string",
@@ -640,7 +677,12 @@
         },
         "entityType": {
           "type": "string",
-          "enum": ["tender", "tender_document", "company_vault", "bid_product", "accounting_company", "accounting_entry", "accounting_cheque", "project", "project_transaction", "sales_quote"]
+          "enum": [
+            "tender", "tender_document", "company_vault", "bid_product",
+            "accounting_company", "accounting_entry", "accounting_cheque",
+            "accounting_account", "accounting_transfer", "accounting_recurring", "accounting_goal",
+            "project", "project_transaction", "sales_quote"
+          ]
         },
         "originalId": {
           "type": "string",
@@ -752,6 +794,9 @@
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "entryType": { "type": "string", "enum": ["alis_faturasi", "satis_faturasi", "tahsilat", "odeme", "gider"] },
+        "category": { "type": "string", "maxLength": 40 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "accountName": { "type": "string", "maxLength": 100 },
         "companyId": { "type": "string", "maxLength": 128 },
         "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "invoiceNo": { "type": "string", "maxLength": 60 },
@@ -786,6 +831,125 @@
         "subtotalAmount", "vatAmount", "totalAmount", "paidAmount", "currency",
         "entryDate", "dueDate", "paymentMethod", "paymentStatus",
         "tenderId", "tenderTrackingCode", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "AccountingAccount": {
+      "title": "AccountingAccount",
+      "description": "Ön muhasebe nakit kasa, banka hesabı, şirket kredi kartı ve POS hesap kartı",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "accountType": { "type": "string", "enum": ["kasa", "banka", "kredi_karti", "pos_bloke"] },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "openingBalance": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "iban": { "type": "string", "maxLength": 40 },
+        "isDefault": { "type": "boolean" },
+        "lastCountedBalance": { "type": "number" },
+        "lastCountedAt": { "type": "string", "maxLength": 10 },
+        "lastCountDiff": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "accountType", "currency", "openingBalance", "creditLimit",
+        "bankName", "iban", "isDefault", "lastCountedBalance", "lastCountedAt", "lastCountDiff",
+        "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "AccountingTransfer": {
+      "title": "AccountingTransfer",
+      "description": "Kasa, banka ve kredi kartı hesapları arası virman ve borç ödeme transferi",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromAccountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromAccountName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "toAccountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toAccountName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "feeAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "transferDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "description": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "fromAccountId", "fromAccountName", "toAccountId", "toAccountName",
+        "amount", "feeAmount", "currency", "transferDate", "description", "createdAt", "updatedAt"
+      ]
+    },
+    "AccountingRecurring": {
+      "title": "AccountingRecurring",
+      "description": "Düzenli tekrarlayan gider, abonelik, kira, maaş ve taksit planı",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["gelir", "gider"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 40 },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "accountName": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "vatRate": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "frequency": { "type": "string", "enum": ["haftalik", "aylik", "uc_aylik", "yillik"] },
+        "nextDueDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "lastPaidDate": { "type": "string", "maxLength": 10 },
+        "remainingInstallments": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["nakit", "banka_havale", "kredi_karti", "cek_senet", "vadeli"] },
+        "isActive": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "direction", "title", "category", "companyId", "companyName",
+        "accountId", "accountName", "amount", "vatRate", "currency", "frequency",
+        "nextDueDate", "lastPaidDate", "remainingInstallments", "paymentMethod",
+        "isActive", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "AccountingGoal": {
+      "title": "AccountingGoal",
+      "description": "Aylık kategori bütçe limiti veya birikim / vergi rezerv kasası hedefi",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goalType": { "type": "string", "enum": ["butce_limiti", "birikim_hedefi"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 40 },
+        "linkedAccountId": { "type": "string", "maxLength": 128 },
+        "targetAmount": { "type": "number" },
+        "currentAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "targetDate": { "type": "string", "maxLength": 10 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "goalType", "title", "category", "linkedAccountId",
+        "targetAmount", "currentAmount", "currency", "targetDate", "notes",
+        "createdAt", "updatedAt"
       ]
     },
     "AccountingCheque": {
@@ -991,6 +1155,44 @@
         "totalShipping", "totalVatFinancing", "totalBidNet", "totalVat", "totalBidGross",
         "createdAt", "updatedAt"
       ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "İhale ve doküman değişiklikleri için salt-eklenir işlem geçmişi kaydı",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "tenderId": { "type": "string", "maxLength": 128 },
+        "entityType": { "type": "string", "enum": ["tender", "tender_document", "company_vault", "user"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "entityTitle": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "enum": ["create", "update", "status_change", "checklist", "doc_upload", "doc_verify", "doc_delete", "delete"] },
+        "summary": { "type": "string", "maxLength": 300 },
+        "changes": { "type": "array" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "tenderId", "entityType", "entityId", "entityTitle",
+        "action", "summary", "changes", "actorUid", "actorName", "createdAt"
+      ]
+    },
+    "WorkspaceMemberSummary": {
+      "title": "WorkspaceMemberSummary",
+      "description": "Çalışma alanı ekip dizini (PII e-posta/telefon içermez, tüm aktif kullanıcılar görebilir)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "department": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["admin", "ihale_sorumlusu", "onay_yetkilisi", "goruntuleyici"] },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "ownerId", "displayName", "department", "role", "status", "updatedAt"]
     }
   },
   "firestore": {
@@ -1046,6 +1248,22 @@
       "schema": { "$ref": "#/entities/AccountingCheque" },
       "description": "Ön muhasebe alınan ve verilen çek kayıtları"
     },
+    "/accountingAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/AccountingAccount" },
+      "description": "Ön muhasebe nakit kasa, banka, kredi kartı ve POS hesapları"
+    },
+    "/accountingTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/AccountingTransfer" },
+      "description": "Hesaplar arası virman ve kart borcu ödeme transferleri"
+    },
+    "/accountingRecurring/{recurringId}": {
+      "schema": { "$ref": "#/entities/AccountingRecurring" },
+      "description": "Düzenli gider, abonelik, kira, maaş ve taksit planları"
+    },
+    "/accountingGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/AccountingGoal" },
+      "description": "Aylık kategori bütçe limitleri ve birikim / vergi rezerv kasaları"
+    },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
       "description": "Kazanılan ihalelere bağlı proje yönetimi kayıtları"
@@ -1069,6 +1287,14 @@
     "/recycleBin/{trashId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/DocumentChunk" },
       "description": "Geri dönüşüm kutusundaki dokümanın ikili veri parçaları"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "İhale ve doküman değişiklikleri işlem kaydı"
+    },
+    "/workspaceMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMemberSummary" },
+      "description": "Çalışma alanı ekip dizini (rol ve görev listesi)"
     }
   }
 }

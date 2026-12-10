@@ -401,7 +401,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'companyName', 'taxOffice', 'taxNumber',
-          'authorizedPerson', 'phone', 'email', 'defaultReminderDays', 'memberIds', 'updatedAt'
+          'authorizedPerson', 'phone', 'email', 'defaultReminderDays',
+          'notificationEmails', 'whatsappPhone', 'emailRemindersEnabled', 'reminderLeadDays',
+          'memberIds', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120
@@ -411,6 +413,10 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 30
         && data.email is string && data.email.size() <= 120
         && data.defaultReminderDays is number && data.defaultReminderDays >= 0 && data.defaultReminderDays <= 30
+        && (!('notificationEmails' in data) || (data.notificationEmails is string && data.notificationEmails.size() <= 300))
+        && (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 30))
+        && (!('emailRemindersEnabled' in data) || data.emailRemindersEnabled is bool)
+        && (!('reminderLeadDays' in data) || (data.reminderLeadDays is number && data.reminderLeadDays >= 0 && data.reminderLeadDays <= 30))
         && isValidMemberIds(data)
         && data.updatedAt is timestamp;
     }
@@ -444,7 +450,9 @@ service cloud.firestore {
           'ownerId', 'trackingCode', 'ikn', 'title', 'authority',
           'tenderDate', 'tenderTime', 'location', 'procurementType',
           'estimatedAmount', 'bidBondAmount', 'currency', 'status',
-          'notes', 'checklist', 'memberIds', 'createdBy', 'createdByEmail',
+          'notes', 'checklist', 'winnerCompany', 'winningPrice', 'winningCurrency',
+          'lossReason', 'lossDetail', 'resultDate',
+          'memberIds', 'createdBy', 'createdByEmail',
           'createdByName', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
@@ -459,9 +467,15 @@ service cloud.firestore {
         && data.estimatedAmount is number && data.estimatedAmount >= 0
         && data.bidBondAmount is number && data.bidBondAmount >= 0
         && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
-        && data.status is string && data.status.size() <= 32 && data.status in ['hazirlik', 'onay_bekliyor', 'teslim_edildi', 'kazanildi', 'sonuclandi', 'iptal']
+        && data.status is string && data.status.size() <= 32 && data.status in ['hazirlik', 'onay_bekliyor', 'teslim_edildi', 'kazanildi', 'kaybedildi', 'sonuclandi', 'iptal']
         && data.notes is string && data.notes.size() <= 2000
         && isValidChecklist(data.checklist)
+        && (!('winnerCompany' in data) || (data.winnerCompany is string && data.winnerCompany.size() <= 160))
+        && (!('winningPrice' in data) || (data.winningPrice is number && data.winningPrice >= 0))
+        && (!('winningCurrency' in data) || (data.winningCurrency is string && data.winningCurrency.size() <= 3 && data.winningCurrency in ['', 'TRY', 'USD', 'EUR']))
+        && (!('lossReason' in data) || (data.lossReason is string && data.lossReason.size() <= 40 && data.lossReason in ['', 'fiyat_yuksekligi', 'teknik_yetersizlik', 'evrak_teminat_eksikligi', 'asiri_dusuk', 'sure_teslimat', 'diger']))
+        && (!('lossDetail' in data) || (data.lossDetail is string && data.lossDetail.size() <= 1000))
+        && (!('resultDate' in data) || isValidOptionalDate(data.resultDate))
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
         && data.createdAt is timestamp
@@ -609,7 +623,8 @@ service cloud.firestore {
           'tenderId', 'tenderTrackingCode', 'notes', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'entryType', 'companyId', 'companyName', 'invoiceNo', 'title',
+          'ownerId', 'entryType', 'category', 'accountId', 'accountName',
+          'companyId', 'companyName', 'invoiceNo', 'title',
           'stockNumber', 'partNumber', 'quantity', 'unit', 'unitPrice', 'vatRate',
           'subtotalAmount', 'vatAmount', 'totalAmount', 'paidAmount', 'currency',
           'entryDate', 'dueDate', 'paymentMethod', 'paymentStatus',
@@ -618,6 +633,19 @@ service cloud.firestore {
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
         && data.entryType is string && data.entryType.size() <= 32 && data.entryType in ['alis_faturasi', 'satis_faturasi', 'tahsilat', 'odeme', 'gider']
+        && (
+          !('category' in data) || (
+            data.category is string && data.category.size() <= 40 && (
+              data.category == '' || data.category in [
+                'satis_hakedis', 'mal_alimi', 'taseron_hizmet', 'personel_maas',
+                'kira_aidat', 'vergi_sgk', 'yakit_ulasim', 'nakliye_lojistik',
+                'fatura_abonelik', 'banka_komisyon', 'ofis_genel', 'diger'
+              ]
+            )
+          )
+        )
+        && (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128 && (data.accountId == '' || isValidId(data.accountId))))
+        && (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 100))
         && data.companyId is string && data.companyId.size() <= 128 && (data.companyId == '' || isValidId(data.companyId))
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160
         && data.invoiceNo is string && data.invoiceNo.size() <= 60
@@ -676,6 +704,140 @@ service cloud.firestore {
         ]
         && data.tenderId is string && data.tenderId.size() <= 128 && (data.tenderId == '' || isValidId(data.tenderId))
         && data.tenderTrackingCode is string && data.tenderTrackingCode.size() <= 32
+        && data.notes is string && data.notes.size() <= 2000
+        && isValidMemberIds(data)
+        && isValidOptionalCreatorFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingCategorySlug(cat) {
+      return cat is string && cat.size() <= 40 && cat in [
+        'satis_hakedis', 'mal_alimi', 'taseron_hizmet', 'personel_maas',
+        'kira_aidat', 'vergi_sgk', 'yakit_ulasim', 'nakliye_lojistik',
+        'fatura_abonelik', 'banka_komisyon', 'ofis_genel', 'diger'
+      ];
+    }
+
+    function isValidAccountingAccount(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'accountType', 'currency', 'openingBalance', 'creditLimit',
+          'bankName', 'iban', 'isDefault', 'lastCountedBalance', 'lastCountedAt',
+          'lastCountDiff', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'accountType', 'currency', 'openingBalance', 'creditLimit',
+          'bankName', 'iban', 'isDefault', 'lastCountedBalance', 'lastCountedAt',
+          'lastCountDiff', 'notes', 'memberIds', 'createdBy', 'createdByEmail',
+          'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.accountType is string && data.accountType.size() <= 24 && data.accountType in ['kasa', 'banka', 'kredi_karti', 'pos_bloke']
+        && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
+        && data.openingBalance is number
+        && data.creditLimit is number && data.creditLimit >= 0
+        && data.bankName is string && data.bankName.size() <= 100
+        && data.iban is string && data.iban.size() <= 40
+        && data.isDefault is bool
+        && data.lastCountedBalance is number
+        && isValidOptionalDate(data.lastCountedAt)
+        && data.lastCountDiff is number
+        && data.notes is string && data.notes.size() <= 2000
+        && isValidMemberIds(data)
+        && isValidOptionalCreatorFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingTransfer(data) {
+      return data.keys().hasAll([
+          'ownerId', 'fromAccountId', 'fromAccountName', 'toAccountId', 'toAccountName',
+          'amount', 'feeAmount', 'currency', 'transferDate', 'description',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'fromAccountId', 'fromAccountName', 'toAccountId', 'toAccountName',
+          'amount', 'feeAmount', 'currency', 'transferDate', 'description',
+          'memberIds', 'createdBy', 'createdByEmail', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.fromAccountId is string && data.fromAccountId.size() >= 1 && data.fromAccountId.size() <= 128 && isValidId(data.fromAccountId)
+        && data.fromAccountName is string && data.fromAccountName.size() >= 1 && data.fromAccountName.size() <= 100
+        && data.toAccountId is string && data.toAccountId.size() >= 1 && data.toAccountId.size() <= 128 && isValidId(data.toAccountId)
+        && data.toAccountName is string && data.toAccountName.size() >= 1 && data.toAccountName.size() <= 100
+        && data.fromAccountId != data.toAccountId
+        && data.amount is number && data.amount > 0
+        && data.feeAmount is number && data.feeAmount >= 0
+        && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
+        && data.transferDate is string && data.transferDate.size() == 10 && data.transferDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.description is string && data.description.size() <= 200
+        && isValidMemberIds(data)
+        && isValidOptionalCreatorFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingRecurring(data) {
+      return data.keys().hasAll([
+          'ownerId', 'direction', 'title', 'category', 'companyId', 'companyName',
+          'accountId', 'accountName', 'amount', 'vatRate', 'currency', 'frequency',
+          'nextDueDate', 'lastPaidDate', 'remainingInstallments', 'paymentMethod',
+          'isActive', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'direction', 'title', 'category', 'companyId', 'companyName',
+          'accountId', 'accountName', 'amount', 'vatRate', 'currency', 'frequency',
+          'nextDueDate', 'lastPaidDate', 'remainingInstallments', 'paymentMethod',
+          'isActive', 'notes', 'memberIds', 'createdBy', 'createdByEmail',
+          'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.direction is string && data.direction.size() <= 16 && data.direction in ['gelir', 'gider']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidAccountingCategorySlug(data.category)
+        && data.companyId is string && data.companyId.size() <= 128 && (data.companyId == '' || isValidId(data.companyId))
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160
+        && data.accountId is string && data.accountId.size() <= 128 && (data.accountId == '' || isValidId(data.accountId))
+        && data.accountName is string && data.accountName.size() <= 100
+        && data.amount is number && data.amount >= 0
+        && data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100
+        && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
+        && data.frequency is string && data.frequency.size() <= 16 && data.frequency in ['haftalik', 'aylik', 'uc_aylik', 'yillik']
+        && data.nextDueDate is string && data.nextDueDate.size() == 10 && data.nextDueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidOptionalDate(data.lastPaidDate)
+        && data.remainingInstallments is number && data.remainingInstallments >= 0
+        && data.paymentMethod is string && data.paymentMethod.size() <= 32 && data.paymentMethod in ['nakit', 'banka_havale', 'kredi_karti', 'cek_senet', 'vadeli']
+        && data.isActive is bool
+        && data.notes is string && data.notes.size() <= 2000
+        && isValidMemberIds(data)
+        && isValidOptionalCreatorFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingGoal(data) {
+      return data.keys().hasAll([
+          'ownerId', 'goalType', 'title', 'category', 'linkedAccountId',
+          'targetAmount', 'currentAmount', 'currency', 'targetDate', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'goalType', 'title', 'category', 'linkedAccountId',
+          'targetAmount', 'currentAmount', 'currency', 'targetDate', 'notes',
+          'memberIds', 'createdBy', 'createdByEmail', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.goalType is string && data.goalType.size() <= 24 && data.goalType in ['butce_limiti', 'birikim_hedefi']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidAccountingCategorySlug(data.category)
+        && data.linkedAccountId is string && data.linkedAccountId.size() <= 128 && (data.linkedAccountId == '' || isValidId(data.linkedAccountId))
+        && data.targetAmount is number && data.targetAmount > 0
+        && data.currentAmount is number && data.currentAmount >= 0
+        && data.currency is string && data.currency.size() == 3 && data.currency in ['TRY', 'USD', 'EUR']
+        && isValidOptionalDate(data.targetDate)
         && data.notes is string && data.notes.size() <= 2000
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
@@ -868,7 +1030,12 @@ service cloud.firestore {
           'memberIds'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
-        && data.entityType is string && data.entityType in ['tender', 'tender_document', 'company_vault', 'bid_product', 'accounting_company', 'accounting_entry', 'accounting_cheque', 'project', 'project_transaction', 'sales_quote']
+        && data.entityType is string && data.entityType in [
+          'tender', 'tender_document', 'company_vault', 'bid_product',
+          'accounting_company', 'accounting_entry', 'accounting_cheque',
+          'accounting_account', 'accounting_transfer', 'accounting_recurring', 'accounting_goal',
+          'project', 'project_transaction', 'sales_quote'
+        ]
         && data.originalId is string && data.originalId.size() >= 1 && data.originalId.size() <= 128 && isValidId(data.originalId)
         && data.parentTenderId is string && data.parentTenderId.size() <= 128 && (data.parentTenderId == '' || isValidId(data.parentTenderId))
         && data.parentTenderCode is string && data.parentTenderCode.size() <= 64
@@ -884,6 +1051,57 @@ service cloud.firestore {
         && data.payload is map
         && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
         && isValidMemberIds(data);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'tenderId', 'entityType', 'entityId', 'entityTitle',
+          'action', 'summary', 'changes', 'actorUid', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'tenderId', 'entityType', 'entityId', 'entityTitle',
+          'action', 'summary', 'changes', 'actorUid', 'actorEmail', 'actorName',
+          'memberIds', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.tenderId is string && data.tenderId.size() <= 128 && (data.tenderId == '' || isValidId(data.tenderId))
+        && data.entityType is string && data.entityType in ['tender', 'tender_document', 'company_vault', 'user']
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 && isValidId(data.entityId)
+        && data.entityTitle is string && data.entityTitle.size() <= 200
+        && data.action is string && data.action in ['create', 'update', 'status_change', 'checklist', 'doc_upload', 'doc_verify', 'doc_delete', 'delete']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
+        && data.changes is list && data.changes.size() <= 25
+        && (data.changes.size() == 0 || (
+          data.changes[0] is map
+          && data.changes[0].keys().hasAll(['field', 'label', 'oldValue', 'newValue'])
+          && data.changes[0].keys().hasOnly(['field', 'label', 'oldValue', 'newValue'])
+          && data.changes[0].field is string && data.changes[0].field.size() <= 60
+          && data.changes[0].label is string && data.changes[0].label.size() <= 80
+          && data.changes[0].oldValue is string && data.changes[0].oldValue.size() <= 240
+          && data.changes[0].newValue is string && data.changes[0].newValue.size() <= 240
+        ))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 120))
+        && data.actorName is string && data.actorName.size() <= 100
+        && isValidMemberIds(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, memberId) {
+      return data.keys().hasAll([
+          'uid', 'ownerId', 'displayName', 'department', 'role', 'status', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'ownerId', 'displayName', 'department', 'role', 'status', 'memberIds', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == memberId && isValidId(data.uid)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.department is string && data.department.size() <= 80
+        && data.role is string && data.role in ['admin', 'ihale_sorumlusu', 'onay_yetkilisi', 'goruntuleyici']
+        && data.status is string && data.status in ['pending', 'active', 'suspended']
+        && isValidMemberIds(data)
+        && data.updatedAt is timestamp;
     }
 
     function canReadTender(tenderId) {
@@ -1135,7 +1353,9 @@ service cloud.firestore {
             hasWorkspacePermission(userId, 'canManageSettings')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'companyName', 'taxOffice', 'taxNumber', 'authorizedPerson',
-              'phone', 'email', 'defaultReminderDays', 'memberIds', 'updatedAt'
+              'phone', 'email', 'defaultReminderDays',
+              'notificationEmails', 'whatsappPhone', 'emailRemindersEnabled', 'reminderLeadDays',
+              'memberIds', 'updatedAt'
             ])
           )
           || (
@@ -1169,20 +1389,24 @@ service cloud.firestore {
         && (
           (
             isWorkspaceAdmin(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
+              'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
+              'currency', 'status', 'notes', 'checklist',
+              'winnerCompany', 'winningPrice', 'winningCurrency',
+              'lossReason', 'lossDetail', 'resultDate', 'memberIds', 'updatedAt'
+            ])
           )
           || (
-            !(existing().status in ['sonuclandi', 'iptal'])
+            existing().status != 'iptal'
             && hasWorkspacePermission(existing().ownerId, 'canEditTender')
-            && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['checklist', 'updatedAt'])
-              || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-              || incoming().diff(existing()).affectedKeys().hasOnly([
-                'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
-                'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
-                'currency', 'status', 'notes', 'checklist', 'memberIds', 'updatedAt'
-              ])
-            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
+              'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
+              'currency', 'status', 'notes', 'checklist',
+              'winnerCompany', 'winningPrice', 'winningCurrency',
+              'lossReason', 'lossDetail', 'resultDate', 'memberIds', 'updatedAt'
+            ])
           )
         );
       allow delete: if isVerified() && isValidId(tenderId)
@@ -1488,10 +1712,11 @@ service cloud.firestore {
             hasAccountingPermission(existing().ownerId)
             && (
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'paymentStatus', 'paidAmount', 'paymentMethod', 'updatedAt'
+                'paymentStatus', 'paidAmount', 'paymentMethod', 'accountId', 'accountName', 'updatedAt'
               ])
               || incoming().diff(existing()).affectedKeys().hasOnly([
-                'entryType', 'companyId', 'companyName', 'invoiceNo', 'title',
+                'entryType', 'category', 'accountId', 'accountName',
+                'companyId', 'companyName', 'invoiceNo', 'title',
                 'stockNumber', 'partNumber', 'quantity', 'unit', 'unitPrice', 'vatRate',
                 'subtotalAmount', 'vatAmount', 'totalAmount', 'paidAmount', 'currency',
                 'entryDate', 'dueDate', 'paymentMethod', 'paymentStatus',
@@ -1548,6 +1773,161 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(chequeId)
+        && hasAccountingPermission(existing().ownerId)
+        && isRecordCreator(existing());
+    }
+
+    // 7D-2. Accounting Accounts (Kasa, Banka, Kredi Kartı ve POS Hesapları)
+    match /accountingAccounts/{accountId} {
+      allow get: if isVerified() && isValidId(accountId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(accountId)
+        && isValidAccountingAccount(incoming())
+        && hasValidCreatorOnCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasAccountingPermission(incoming().ownerId);
+      allow update: if isVerified() && isValidId(accountId)
+        && isValidAccountingAccount(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && preservesCreatorOnUpdate(incoming(), existing())
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isWorkspaceAdmin(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+          )
+          || (
+            hasAccountingPermission(existing().ownerId)
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastCountedBalance', 'lastCountedAt', 'lastCountDiff', 'notes', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'accountType', 'currency', 'openingBalance', 'creditLimit',
+                'bankName', 'iban', 'isDefault', 'lastCountedBalance', 'lastCountedAt',
+                'lastCountDiff', 'notes', 'memberIds', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(accountId)
+        && hasAccountingPermission(existing().ownerId)
+        && isRecordCreator(existing());
+    }
+
+    // 7D-3. Accounting Transfers (Hesaplar Arası Virman ve Kart Borcu Ödeme)
+    match /accountingTransfers/{transferId} {
+      allow get: if isVerified() && isValidId(transferId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(transferId)
+        && isValidAccountingTransfer(incoming())
+        && hasValidCreatorOnCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasAccountingPermission(incoming().ownerId);
+      allow update: if isVerified() && isValidId(transferId)
+        && isValidAccountingTransfer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && preservesCreatorOnUpdate(incoming(), existing())
+        && incoming().updatedAt == request.time
+        && isWorkspaceAdmin(existing().ownerId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(transferId)
+        && hasAccountingPermission(existing().ownerId)
+        && isRecordCreator(existing());
+    }
+
+    // 7D-4. Accounting Recurring (Düzenli Gider, Gelir ve Taksit Planları)
+    match /accountingRecurring/{recurringId} {
+      allow get: if isVerified() && isValidId(recurringId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(recurringId)
+        && isValidAccountingRecurring(incoming())
+        && hasValidCreatorOnCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasAccountingPermission(incoming().ownerId);
+      allow update: if isVerified() && isValidId(recurringId)
+        && isValidAccountingRecurring(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && preservesCreatorOnUpdate(incoming(), existing())
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isWorkspaceAdmin(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+          )
+          || (
+            hasAccountingPermission(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'direction', 'title', 'category', 'companyId', 'companyName',
+              'accountId', 'accountName', 'amount', 'vatRate', 'currency',
+              'frequency', 'nextDueDate', 'lastPaidDate', 'remainingInstallments',
+              'paymentMethod', 'isActive', 'notes', 'memberIds', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(recurringId)
+        && hasAccountingPermission(existing().ownerId)
+        && isRecordCreator(existing());
+    }
+
+    // 7D-5. Accounting Goals (Aylık Bütçe Limitleri ve Rezerv / Birikim Kasaları)
+    match /accountingGoals/{goalId} {
+      allow get: if isVerified() && isValidId(goalId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(goalId)
+        && isValidAccountingGoal(incoming())
+        && hasValidCreatorOnCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasAccountingPermission(incoming().ownerId);
+      allow update: if isVerified() && isValidId(goalId)
+        && isValidAccountingGoal(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && preservesCreatorOnUpdate(incoming(), existing())
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isWorkspaceAdmin(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+          )
+          || (
+            hasAccountingPermission(existing().ownerId)
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'currentAmount', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'goalType', 'title', 'category', 'linkedAccountId',
+                'targetAmount', 'currentAmount', 'currency', 'targetDate',
+                'notes', 'memberIds', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(goalId)
         && hasAccountingPermission(existing().ownerId)
         && isRecordCreator(existing());
     }
@@ -1763,6 +2143,10 @@ service cloud.firestore {
           || (incoming().entityType == 'accounting_company' && hasAccountingPermission(incoming().ownerId))
           || (incoming().entityType == 'accounting_entry' && hasAccountingPermission(incoming().ownerId))
           || (incoming().entityType == 'accounting_cheque' && hasAccountingPermission(incoming().ownerId))
+          || (incoming().entityType == 'accounting_account' && hasAccountingPermission(incoming().ownerId))
+          || (incoming().entityType == 'accounting_transfer' && hasAccountingPermission(incoming().ownerId))
+          || (incoming().entityType == 'accounting_recurring' && hasAccountingPermission(incoming().ownerId))
+          || (incoming().entityType == 'accounting_goal' && hasAccountingPermission(incoming().ownerId))
           || (incoming().entityType == 'sales_quote' && hasQuotesPermission(incoming().ownerId))
           || (incoming().entityType == 'project' && exists(/databases/$(database)/documents/projects/$(incoming().originalId)) && isProjectDocManager(get(/databases/$(database)/documents/projects/$(incoming().originalId)).data))
           || (incoming().entityType == 'project_transaction' && exists(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)) && isProjectManager(get(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)).data.projectId))
@@ -1807,6 +2191,52 @@ service cloud.firestore {
           && isActiveMemberOf(existing().ownerId)
           && isRecordCreator(existing());
       }
+    }
+
+    // 9. Audit Logs (Append-Only İşlem Kaydı)
+    match /auditLogs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && isActiveMemberOf(incoming().ownerId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 10. Workspace Members Directory (Rol & Görev Listesi — PII e-posta/telefon içermez)
+    match /workspaceMembers/{memberId} {
+      allow get: if isVerified() && isValidId(memberId) && isActiveMemberOf(existing().ownerId);
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || isActiveMemberOf(resource.data.ownerId)
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(memberId)
+        && isValidWorkspaceMember(incoming(), memberId)
+        && incoming().updatedAt == request.time
+        && (
+          isWorkspaceAdmin(incoming().ownerId)
+          || (
+            request.auth.uid == memberId
+            && isActiveMemberOf(incoming().ownerId)
+            && hasUserRecord()
+            && incoming().role == currentUserData().role
+            && incoming().status == currentUserData().status
+          )
+        );
+      allow update: if isVerified() && isValidId(memberId)
+        && isValidWorkspaceMember(incoming(), memberId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && isWorkspaceAdmin(existing().ownerId);
+      allow delete: if isVerified() && isValidId(memberId)
+        && isWorkspaceAdmin(existing().ownerId);
     }
   }
 }

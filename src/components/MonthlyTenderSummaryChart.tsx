@@ -20,6 +20,7 @@ interface MonthlyBucket {
   label: string;
   devamEden: number;
   kazanilan: number;
+  kaybedilen: number;
   sonuclanan: number;
   iptal: number;
   toplam: number;
@@ -107,6 +108,7 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
           label: formatMonthLabel(mk),
           devamEden: 0,
           kazanilan: 0,
+          kaybedilen: 0,
           sonuclanan: 0,
           iptal: 0,
           toplam: 0,
@@ -126,6 +128,7 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
           label: formatMonthLabel(mk),
           devamEden: 0,
           kazanilan: 0,
+          kaybedilen: 0,
           sonuclanan: 0,
           iptal: 0,
           toplam: 0,
@@ -135,6 +138,8 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
 
       if (t.status === 'kazanildi') {
         bucket.kazanilan += 1;
+      } else if (t.status === 'kaybedildi') {
+        bucket.kaybedilen += 1;
       } else if (t.status === 'iptal') {
         bucket.iptal += 1;
       } else if (t.status === 'sonuclandi') {
@@ -154,10 +159,11 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
       (acc, cur) => ({
         devamEden: acc.devamEden + cur.devamEden,
         kazanilan: acc.kazanilan + cur.kazanilan,
+        kaybedilen: acc.kaybedilen + cur.kaybedilen,
         sonuclanan: acc.sonuclanan + cur.sonuclanan,
         iptal: acc.iptal + cur.iptal,
       }),
-      { devamEden: 0, kazanilan: 0, sonuclanan: 0, iptal: 0 }
+      { devamEden: 0, kazanilan: 0, kaybedilen: 0, sonuclanan: 0, iptal: 0 }
     );
 
     return { chartData: sorted, totals: summaryTotals };
@@ -189,6 +195,13 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
               </span>
             </span>
             <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#EA580C] inline-block" />
+              <span>Kaybedilen</span>
+              <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
+                {totals.kaybedilen}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-xs bg-[#0B2239] inline-block" />
               <span>Sonuçlanan</span>
               <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
@@ -196,8 +209,8 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
               </span>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#DC2626] inline-block" />
-              <span>İptal / Kayıp</span>
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#64748B] inline-block" />
+              <span>İptal</span>
               <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
                 {totals.iptal}
               </span>
@@ -275,6 +288,13 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
                 radius={[0, 0, 0, 0]}
               />
               <Bar
+                dataKey="kaybedilen"
+                name="Kaybedilen"
+                stackId="tenders"
+                fill="#EA580C"
+                radius={[0, 0, 0, 0]}
+              />
+              <Bar
                 dataKey="sonuclanan"
                 name="Sonuçlanan"
                 stackId="tenders"
@@ -283,9 +303,9 @@ export const MonthlyTenderSummaryChart: React.FC<MonthlyTenderSummaryChartProps>
               />
               <Bar
                 dataKey="iptal"
-                name="İptal / Kayıp"
+                name="İptal"
                 stackId="tenders"
-                fill="#DC2626"
+                fill="#64748B"
                 radius={[4, 4, 0, 0]}
               />
             </BarChart>

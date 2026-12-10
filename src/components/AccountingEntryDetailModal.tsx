@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ACCOUNTING_ENTRY_CATEGORY_LABELS,
   ACCOUNTING_ENTRY_TYPE_LABELS,
   ACCOUNTING_PAYMENT_METHOD_LABELS,
   ACCOUNTING_PAYMENT_STATUS_LABELS,
@@ -24,7 +25,9 @@ import {
   STATUS_LABELS,
   Tender,
 } from '../types/tender';
+import { inferEntryCategory } from '../lib/accountingUtils';
 import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
+import { trEquals } from '../lib/turkishSearch';
 
 interface AccountingEntryDetailModalProps {
   entry: AccountingEntry | null;
@@ -34,6 +37,7 @@ interface AccountingEntryDetailModalProps {
   canManage?: boolean;
   onClose: () => void;
   onEdit: (entry: AccountingEntry) => void;
+  onQuickPay?: (entry: AccountingEntry) => void;
   onMarkPaid: (entry: AccountingEntry) => Promise<void> | void;
   onDelete: (entry: AccountingEntry) => Promise<void> | void;
   onSelectTenderId?: (tenderId: string) => void;
@@ -47,6 +51,7 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
   canManage = true,
   onClose,
   onEdit,
+  onQuickPay,
   onMarkPaid,
   onDelete,
   onSelectTenderId,
@@ -87,8 +92,7 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
       const byId = companies.find((c) => c.id === entry.companyId);
       if (byId) return byId;
     }
-    const lower = entry.companyName.trim().toLowerCase();
-    return companies.find((c) => c.name.trim().toLowerCase() === lower) || null;
+    return companies.find((c) => trEquals(c.name, entry.companyName)) || null;
   }, [entry, companies]);
 
   if (!entry) return null;
@@ -219,15 +223,30 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
           <div className="flex flex-wrap items-center gap-2">
             {canManage &&
               (entry.paymentStatus === 'bekliyor' || entry.paymentStatus === 'kismi') && (
-                <button
-                  type="button"
-                  disabled={markingPaid}
-                  onClick={handleMarkPaidConfirmed}
-                  className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 bg-[#007A53] hover:bg-[#006344] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{markingPaid ? 'İşleniyor…' : 'Ödendi Olarak İşaretle'}</span>
-                </button>
+                <>
+                  {onQuickPay && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onQuickPay(entry);
+                      }}
+                      className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 bg-[#007A53] hover:bg-[#006344] text-white text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Kasa / Bankadan Öde &amp; Kısmi Tahsilat</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={markingPaid}
+                    onClick={handleMarkPaidConfirmed}
+                    className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 bg-white border border-[#007A53]/40 hover:bg-[#007A53]/10 text-[#007A53] text-xs font-bold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{markingPaid ? 'İşleniyor…' : 'Tamamı Ödendi'}</span>
+                  </button>
+                </>
               )}
 
             {canManage && (
@@ -319,6 +338,20 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
               <div className="text-xs text-[#4E5D6C]">Ödeme Yöntemi</div>
               <div className="text-sm font-medium text-[#0B2239] mt-0.5">
                 {ACCOUNTING_PAYMENT_METHOD_LABELS[entry.paymentMethod]}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-[#4E5D6C]">Kategori</div>
+              <div className="text-sm font-medium text-[#0B2239] mt-0.5">
+                {ACCOUNTING_ENTRY_CATEGORY_LABELS[inferEntryCategory(entry)]}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-[#4E5D6C]">Bağlı Kasa / Banka Hesabı</div>
+              <div className="text-sm font-medium text-[#0B2239] mt-0.5">
+                {entry.accountName || 'Açık Hesap (Bağlı Değil)'}
               </div>
             </div>
 

@@ -1,9 +1,26 @@
-import React, { useEffect, useState } from 'react';
-import { Building2, Download, Check, Bell, Send } from 'lucide-react';
-import { CompanyProfile, SCHEMA_LIMITS, Tender } from '../types/tender';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  Building2,
+  Check,
+  Download,
+  Mail,
+  MessageCircle,
+  Send,
+} from 'lucide-react';
+import {
+  CompanyProfile,
+  CompanyVaultDocument,
+  SCHEMA_LIMITS,
+  Tender,
+} from '../types/tender';
+import { getAuthBearerHeaders } from '../lib/firebase';
 import { saveCompanyProfile } from '../services/firestoreService';
 import { downloadAllTendersICS } from '../lib/trackingAndCalendar';
 import {
+  buildGmailComposeUrl,
+  buildReminderDigest,
+  buildWhatsAppShareUrl,
   clearNotifiedTenderMorningForToday,
   dispatchTestBrowserNotification,
   NotificationPrefs,
@@ -19,11 +36,18 @@ interface SettingsViewProps {
   userEmail: string;
   profile: CompanyProfile | null;
   tenders: Tender[];
+  companyVault?: CompanyVaultDocument[];
   notificationPrefs: NotificationPrefs;
   notificationPermission: NotificationPermission | 'unsupported';
   onUpdateNotificationPrefs: (next: NotificationPrefs) => void;
   onUpdatePermission: (perm: NotificationPermission | 'unsupported') => void;
   onTriggerImmediateCheck: () => void;
+}
+
+interface NotificationChannelStatus {
+  emailConfigured: boolean;
+  mailFromConfigured: boolean;
+  webhookConfigured: boolean;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -34,6 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userEmail,
   profile,
   tenders,
+  companyVault = [],
   notificationPrefs,
   notificationPermission,
   onUpdateNotificationPrefs,
@@ -51,8 +76,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [defaultReminderDays, setDefaultReminderDays] = useState(
     profile?.defaultReminderDays ?? 3
   );
+  const [notificationEmails, setNotificationEmails] = useState(
+    profile?.notificationEmails || profile?.email || userEmail || ''
+  );
+  const [whatsappPhone, setWhatsappPhone] = useState(
+    profile?.whatsappPhone || profile?.phone || ''
+  );
+  const [emailRemindersEnabled, setEmailRemindersEnabled] = useState(
+    Boolean(profile?.emailRemindersEnabled)
+  );
+  const [reminderLeadDays, setReminderLeadDays] = useState(
+    profile?.reminderLeadDays ?? profile?.defaultReminderDays ?? 3
+  );
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+
+  const [channelStatus, setChannelStatus] = useState<NotificationChannelStatus | null>(null);
+  const [sendingReminder, setSendingReminder] = useState(false);
+  const [reminderFeedback, setReminderFeedback] = useState<{
+    kind: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!profile) return;
@@ -63,7 +107,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setPhone(profile.phone || '');
     setEmail(profile.email || userEmail || '');
     setDefaultReminderDays(profile.defaultReminderDays ?? 3);
+    setNotificationEmails(
+      profile.notificationEmails || profile.email || userEmail || ''
+    );
+    setWhatsappPhone(profile.whatsappPhone || profile.phone || '');
+    setEmailRemindersEnabled(Boolean(profile.emailRemindersEnabled));
+    setReminderLeadDays(
+      profile.reminderLeadDays ?? profile.defaultReminderDays ?? 3
+    );
   }, [profile, userEmail]);
+
+  useEffect(() => {
+    let active = true;
+    const baseUrl = import.meta.env.BASE_URL || '/ihale/';
+    const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+    getAuthBearerHeaders()
+      .then((headers) =>
+        fetch(`${normalizedBase}api/notifications/status`, {
+          method: 'GET',
+          headers,
+        })
+      )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && typeof data === 'object') {
+          setChannelStatus(data as NotificationChannelStatus);
+        }
+      })
+      .catch(() => {
+        // Ignore network errors while checking optional status
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [uid]);
+
+  const digest = useMemo(
+    () =>
+      buildReminderDigest(
+        tenders,
+        companyVault,
+        companyName || profile?.companyName || 'Kurumsal Firma',
+        reminderLeadDays
+      ),
+    [tenders, companyVault, companyName, profile?.companyName, reminderLeadDays]
+  );
+
+  const gmailHref = useMemo(
+    () =>
+      buildGmailComposeUrl(
+        notificationEmails || email || userEmail,
+        digest.subject,
+        digest.textBody
+      ),
+    [notificationEmails, email, userEmail, digest.subject, digest.textBody]
+  );
+
+  const whatsappHref = useMemo(
+    () => buildWhatsAppShareUrl(whatsappPhone || phone, digest.whatsappText),
+    [whatsappPhone, phone, digest.whatsappText]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,6 +185,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           phone,
           email,
           defaultReminderDays,
+          notificationEmails,
+          whatsappPhone,
+          emailRemindersEnabled,
+          reminderLeadDays,
         },
         memberIds
       );
@@ -88,6 +196,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setTimeout(() => setSavedToast(false), 2500);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSendServerReminder = async () => {
+    if (sendingReminder) return;
+    setSendingReminder(true);
+    setReminderFeedback(null);
+    try {
+      const baseUrl = import.meta.env.BASE_URL || '/ihale/';
+      const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+      const headers = await getAuthBearerHeaders();
+      const res = await fetch(`${normalizedBase}api/notifications/send-tender-reminder`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          toEmails: notificationEmails || email || userEmail,
+          subject: digest.subject,
+          textBody: digest.textBody,
+          htmlBody: digest.htmlBody,
+          whatsappPhone: whatsappPhone || phone,
+          whatsappText: digest.whatsappText,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sent?: boolean;
+        configured?: boolean;
+        emailSent?: boolean;
+        webhookSent?: boolean;
+        recipientCount?: number;
+        reason?: string;
+      };
+      if (data.sent) {
+        const parts: string[] = [];
+        if (data.emailSent) {
+          parts.push(`${data.recipientCount || 1} alıcıya e-posta`);
+        }
+        if (data.webhookSent) {
+          parts.push('telefon/webhook bildirimi');
+        }
+        setReminderFeedback({
+          kind: 'success',
+          message: `Hatırlatma özeti gönderildi (${parts.join(' ve ')}).`,
+        });
+      } else if (data.configured === false) {
+        setReminderFeedback({
+          kind: 'info',
+          message:
+            data.reason ||
+            'Sunucuda otomatik e-posta/webhook servisi yapılandırılmamış. Gmail veya WhatsApp butonları ile özeti anında gönderebilirsiniz.',
+        });
+      } else {
+        setReminderFeedback({
+          kind: 'error',
+          message: data.reason || 'Hatırlatma gönderilemedi.',
+        });
+      }
+    } catch (err) {
+      setReminderFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Bildirim isteği başarısız oldu.',
+      });
+    } finally {
+      setSendingReminder(false);
     }
   };
 
@@ -121,7 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Firma Kimliği ve İhale Ayarları
             </h2>
             <p className="text-xs text-[#4E5D6C] mt-0.5">
-              Takvim dosyalarında, PDF fatura eşleştirmelerinde ve raporlarda kullanılacak firma bilgileriniz
+              Takvim dosyalarında, PDF fatura eşleştirmelerinde ve tarayıcı dışı bildirim hedeflerinde kullanılacak firma bilgileriniz
             </p>
           </div>
         </div>
@@ -223,6 +394,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
             />
           </div>
+
+          <div className="sm:col-span-2 pt-3 border-t border-[#DCE3EC] grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">
+                Bildirim Alıcı E-Posta Adresleri
+              </label>
+              <input
+                type="text"
+                maxLength={SCHEMA_LIMITS.EMAIL_MAX * 3}
+                placeholder="ihale@firma.com, yonetim@firma.com"
+                value={notificationEmails}
+                onChange={(e) => setNotificationEmails(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              />
+              <p className="text-[11px] text-[#4E5D6C] mt-1">
+                Virgülle ayırarak birden fazla e-posta adresi ekleyebilirsiniz.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">
+                WhatsApp / Telefon Bildirim Numarası
+              </label>
+              <input
+                type="tel"
+                maxLength={SCHEMA_LIMITS.PHONE_MAX}
+                placeholder="+90 5xx xxx xx xx"
+                value={whatsappPhone}
+                onChange={(e) => setWhatsappPhone(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0B2239] mb-1.5">
+                Özet Hatırlatma Penceresi (Gün Öncesinden)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                value={reminderLeadDays}
+                onChange={(e) => setReminderLeadDays(Number(e.target.value) || 0)}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#DCE3EC] rounded-lg text-sm text-[#0B2239] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+              />
+            </div>
+
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={emailRemindersEnabled}
+                  onChange={(e) => setEmailRemindersEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#0066B3] cursor-pointer"
+                />
+                <span className="text-xs font-semibold text-[#0B2239]">
+                  E-Posta ve Telefon Hatırlatma Özeti Aktif
+                </span>
+              </label>
+            </div>
+          </div>
         </fieldset>
 
         <div className="px-5 py-4 bg-[#F3F6FA]/80 border-t border-[#DCE3EC] flex items-center justify-between gap-4">
@@ -235,7 +467,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               savedToast && (
                 <span className="text-[#007A53] flex items-center gap-1.5">
                   <Check className="w-4 h-4" />
-                  <span>Firma bilgileri kaydedildi.</span>
+                  <span>Firma ve hatırlatma bilgileri kaydedildi.</span>
                 </span>
               )
             )}
@@ -252,6 +484,101 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </form>
 
+      {/* E-Posta & Telefon Hatırlatmaları (Tarayıcı Dışı) */}
+      <section className="bg-white border border-[#DCE3EC] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#DCE3EC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Mail className="w-5 h-5 text-[#0066B3] shrink-0" />
+            <div>
+              <h3 className="font-display text-sm font-bold text-[#0B2239]">
+                E-Posta &amp; Telefon Hatırlatmaları (Tarayıcı Dışı)
+              </h3>
+              <p className="text-xs text-[#4E5D6C] mt-0.5">
+                Tarayıcı kapalıyken de yaklaşan ihaleleri ve süresi dolan evrakları kaçırmamak için özetinizi e-posta veya WhatsApp üzerinden gönderin.
+              </p>
+            </div>
+          </div>
+          {channelStatus && (
+            <div className="text-[11px] font-medium text-[#4E5D6C] shrink-0">
+              {channelStatus.emailConfigured || channelStatus.webhookConfigured ? (
+                <span className="text-[#007A53]">Sunucu Gönderim Servisi Hazır</span>
+              ) : (
+                <span>E-posta/WhatsApp İstemci Aktarımı Aktif</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg">
+              <div className="text-[11px] text-[#4E5D6C]">Yaklaşan ({reminderLeadDays} gün)</div>
+              <div className="font-display text-lg font-bold text-[#0B2239] tabular-nums">
+                {digest.upcomingTenders.length} İhale
+              </div>
+            </div>
+            <div className="p-3 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg">
+              <div className="text-[11px] text-[#4E5D6C]">Süresi Geçen · Sonuç Bekleyen</div>
+              <div className="font-display text-lg font-bold text-amber-800 tabular-nums">
+                {digest.overdueTenders.length} İhale
+              </div>
+            </div>
+            <div className="p-3 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg">
+              <div className="text-[11px] text-[#4E5D6C]">Süresi Kritik Evrak (≤30 gün)</div>
+              <div className="font-display text-lg font-bold text-red-700 tabular-nums">
+                {digest.expiringDocs.length} Evrak
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={gmailHref}
+              className="min-h-[44px] px-4 inline-flex items-center gap-2 bg-[#0066B3] hover:bg-[#00508E] text-white text-xs font-semibold rounded-lg transition-colors"
+            >
+              <Mail className="w-4 h-4" />
+              <span>E-Posta Uygulamasında Aç (Özet)</span>
+            </a>
+
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-4 inline-flex items-center gap-2 bg-[#007A53] hover:bg-[#006344] text-white text-xs font-semibold rounded-lg transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp ile Telefona Gönder</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={handleSendServerReminder}
+              disabled={sendingReminder}
+              className="min-h-[44px] px-4 inline-flex items-center gap-2 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <Send className="w-3.5 h-3.5 text-[#0066B3]" />
+              <span>
+                {sendingReminder ? 'Gönderiliyor…' : 'Sunucudan Hatırlatma Özeti Gönder'}
+              </span>
+            </button>
+          </div>
+
+          {reminderFeedback && (
+            <div
+              className={`p-3 rounded-lg border text-xs ${
+                reminderFeedback.kind === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : reminderFeedback.kind === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-900'
+                  : 'bg-[#F3F6FA] border-[#DCE3EC] text-[#4E5D6C]'
+              }`}
+            >
+              {reminderFeedback.message}
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Sabah Tarayıcı Bildirimleri */}
       <section className="bg-white border border-[#DCE3EC] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#DCE3EC] flex items-center justify-between gap-4">
@@ -262,7 +589,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 İhale Günü Sabah Bildirimleri
               </h3>
               <p className="text-xs text-[#4E5D6C] mt-0.5">
-                Son teslim tarihi gelen ihaleler için belirlediğiniz sabah saatinde yerel tarayıcı bildirimi ve panel uyarısı tetiklenir.
+                Son teslim tarihi gelen ihaleler için belirlediğiniz sabah saatinde servis çalışanı destekli bildirim ve panel uyarısı tetiklenir.
               </p>
             </div>
           </div>
@@ -404,3 +731,4 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 };
+

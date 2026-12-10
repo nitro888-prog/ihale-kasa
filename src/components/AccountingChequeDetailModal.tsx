@@ -27,6 +27,7 @@ import {
   Tender,
 } from '../types/tender';
 import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
+import { trEquals } from '../lib/turkishSearch';
 
 interface AccountingChequeDetailModalProps {
   cheque: AccountingCheque | null;
@@ -93,8 +94,7 @@ export const AccountingChequeDetailModal: React.FC<AccountingChequeDetailModalPr
       const byId = companies.find((c) => c.id === cheque.companyId);
       if (byId) return byId;
     }
-    const lower = cheque.companyName.trim().toLowerCase();
-    return companies.find((c) => c.name.trim().toLowerCase() === lower) || null;
+    return companies.find((c) => trEquals(c.name, cheque.companyName)) || null;
   }, [cheque, companies]);
 
   if (!cheque) return null;

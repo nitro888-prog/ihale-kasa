@@ -20,6 +20,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Users,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -62,6 +63,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   vault: 'Doküman Kasası',
   trash: 'Geri Dönüşüm Kutusu',
   settings: 'Firma Ayarları',
+  team: 'Ekip & Görevler',
   users: 'Kullanıcı Yetkilendirme',
 };
 
@@ -103,6 +105,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     { id: 'products', label: 'Teklif Ürünleri', icon: Package, section: 'finans' },
     { id: 'accounting', label: 'Ön Muhasebe', icon: Calculator, section: 'finans' },
     { id: 'vault', label: 'Doküman Kasası', icon: FolderLock, section: 'kurumsal' },
+    { id: 'team', label: 'Ekip & Görevler', icon: Users, section: 'kurumsal' },
     { id: 'trash', label: 'Geri Dönüşüm Kutusu', icon: Trash2, section: 'kurumsal' },
     { id: 'settings', label: 'Firma Ayarları', icon: Building2, section: 'kurumsal' },
     ...(isAdmin
@@ -542,6 +545,18 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Çöp ({trashCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeView('team')}
+                className={`min-h-[34px] px-2.5 inline-flex items-center gap-1.5 border rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                  activeView === 'team'
+                    ? 'border-[#00AEEF] bg-[#0066B3] text-white'
+                    : 'border-[#1E4063] text-slate-200 hover:bg-[#143252]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Ekip</span>
               </button>
               <button
                 type="button"

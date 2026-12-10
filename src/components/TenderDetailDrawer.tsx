@@ -33,21 +33,33 @@ import {
   Briefcase,
   Percent,
   Printer,
+  Flag,
+  History,
+  TrendingDown,
+  FileWarning,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   ActorIdentity,
+  AUDIT_ACTION_LABELS,
+  AuditLogEntry,
   BidProduct,
   CHECKLIST_ITEMS,
+  COMPANY_VAULT_CATEGORY_LABELS,
+  CompanyVaultDocument,
   isOwnRecord,
   PROCUREMENT_LABELS,
   Project,
   SCHEMA_LIMITS,
   STATUS_LABELS,
   TENDER_DOC_CATEGORY_LABELS,
+  TENDER_LOSS_REASON_LABELS,
   Tender,
   TenderChecklist,
   TenderDocCategory,
   TenderDocument,
+  TenderLossReason,
+  TenderStatus,
   SavedTenderAnalysis,
   UserPermissions,
 } from '../types/tender';
@@ -56,6 +68,9 @@ import {
   formatBytes,
   formatCurrency,
   formatTurkishDate,
+  formatTurkishTimestamp,
+  getDaysBetweenDates,
+  getDaysDifference,
   getGoogleCalendarUrl,
   getRelativeDayLabel,
 } from '../lib/trackingAndCalendar';
@@ -65,6 +80,7 @@ import {
   fetchWorkspaceBidProducts,
   saveTenderAnalysis,
   subscribeTenderAnalyses,
+  subscribeTenderAuditLogs,
   subscribeTenderDocuments,
   toggleTenderDocVerified,
   updateTender,
@@ -217,11 +233,14 @@ interface TenderDetailDrawerProps {
   permissions: UserPermissions;
   tender: Tender | null;
   companyName?: string;
+  companyVault?: CompanyVaultDocument[];
   bidProducts: BidProduct[];
   onClose: () => void;
   onEdit: (tender: Tender) => void;
   onDelete: (tender: Tender) => Promise<void>;
   onOpenTenderDay: (tenderId: string) => void;
+  onOpenOutcomeModal?: (tender: Tender, presetStatus?: TenderStatus) => void;
+  onOpenVault?: () => void;
   onPreview: (target: PreviewTarget) => void;
   onNewBidProduct: (tenderId: string, prefill?: BidProductPrefill) => void;
   onViewBidProduct?: (product: BidProduct) => void;
@@ -245,11 +264,14 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   permissions,
   tender,
   companyName,
+  companyVault = [],
   bidProducts,
   onClose,
   onEdit,
   onDelete,
   onOpenTenderDay,
+  onOpenOutcomeModal,
+  onOpenVault,
   onPreview,
   onNewBidProduct,
   onViewBidProduct,
@@ -265,6 +287,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   disableEscClose = false,
 }) => {
   const [docs, setDocs] = useState<TenderDocument[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [uploadCategory, setUploadCategory] = useState<TenderDocCategory>('idari_sartname');
   const [uploadNotes, setUploadNotes] = useState('');
@@ -344,6 +367,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
     hasHydratedSummaryRef.current = false;
     if (!tender) {
       setDocs([]);
+      setAuditLogs([]);
       return;
     }
     const effectiveOwnerId = tender.ownerId || workspaceOwnerId;
@@ -353,6 +377,13 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
       workspaceOwnerId,
       tender.id,
       setDocs
+    );
+
+    const unsubAuditLogs = subscribeTenderAuditLogs(
+      uid,
+      effectiveOwnerId,
+      tender.id,
+      setAuditLogs
     );
 
     const localCached = loadLocalTenderAnalyses(effectiveOwnerId, tender.id);
@@ -441,14 +472,26 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
     return () => {
       unsubDocs();
       unsubAnalyses();
+      unsubAuditLogs();
     };
   }, [uid, workspaceOwnerId, tender?.id]);
 
   if (!tender) return null;
 
-  const isLocked = tender.status === 'sonuclandi' || tender.status === 'iptal';
+  const isLocked = tender.status === 'iptal';
   const checklistDoneCount = CHECKLIST_ITEMS.filter((i) => tender.checklist?.[i.key]).length;
   const tenderBidProducts = bidProducts.filter((p) => p.tenderId === tender.id);
+  const vaultExpiryRisks = companyVault
+    .filter((doc) => Boolean(doc.expiryDate))
+    .map((doc) => {
+      const diffToday = getDaysDifference(doc.expiryDate);
+      const diffTenderDay =
+        tender.tenderDate && /^\d{4}-\d{2}-\d{2}$/.test(tender.tenderDate)
+          ? getDaysBetweenDates(tender.tenderDate, doc.expiryDate)
+          : diffToday;
+      return { doc, diffToday, diffTenderDay };
+    })
+    .filter(({ diffToday, diffTenderDay }) => diffToday <= 30 || diffTenderDay < 0);
 
   const handleCopy = async (text: string, key: string) => {
     try {
@@ -466,7 +509,12 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
       ...tender.checklist,
       [key]: !tender.checklist[key],
     };
-    await updateTenderChecklist(tender.id, next);
+    await updateTenderChecklist(tender.id, next, {
+      workspaceOwnerId,
+      previousTender: tender,
+      actor,
+      memberIds,
+    });
   };
 
   const canDeleteOwnTender = permissions.canDeleteTender && isOwnRecord(tender, uid);
@@ -1036,7 +1084,14 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
       await updateTender(
         tender.id,
         { notes: combined },
-        { currentUid: uid, workspaceOwnerId, canSyncProducts: permissions.canManageProducts }
+        {
+          currentUid: uid,
+          workspaceOwnerId,
+          canSyncProducts: permissions.canManageProducts,
+          actor,
+          previousTender: tender,
+          memberIds,
+        }
       );
       setSavedNotesFeedback(true);
     } catch (err) {
@@ -1206,6 +1261,17 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             </button>
           )}
 
+          {permissions.canEditTender && onOpenOutcomeModal && (
+            <button
+              type="button"
+              onClick={() => onOpenOutcomeModal(tender)}
+              className="min-h-[40px] px-3 inline-flex items-center gap-1.5 bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-950 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Flag className="w-3.5 h-3.5 text-amber-700" />
+              <span>Sonuç Gir / Güncelle</span>
+            </button>
+          )}
+
           {tender.status === 'kazanildi' && canViewProjects && onOpenProject && (
             <button
               type="button"
@@ -1230,6 +1296,131 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
               <span>
                 Bu ihale <strong>{STATUS_LABELS[tender.status]}</strong> olarak kapandığı için kayıt alanları değiştirilemez.
               </span>
+            </div>
+          )}
+
+          {/* Kurumsal Evrak İhale Günü Geçerlilik Kontrolü */}
+          {vaultExpiryRisks.length > 0 && (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                  <FileWarning className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    İhale Günü Belge Geçerlilik Uyarısı ({vaultExpiryRisks.length} evrak)
+                  </span>
+                </div>
+                {onOpenVault && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenVault();
+                    }}
+                    className="min-h-[30px] px-2.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold rounded-md cursor-pointer"
+                  >
+                    Kasayı Güncelle
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {vaultExpiryRisks.map(({ doc: vDoc, diffToday, diffTenderDay }) => {
+                  const expiredBeforeTender = diffTenderDay < 0;
+                  const expiredAlready = diffToday < 0;
+                  return (
+                    <div
+                      key={vDoc.id}
+                      className={`p-2.5 rounded-lg border text-xs bg-white ${
+                        expiredAlready || expiredBeforeTender
+                          ? 'border-red-200'
+                          : 'border-amber-200'
+                      }`}
+                    >
+                      <div className="font-semibold text-[#0B2239] truncate">{vDoc.name}</div>
+                      <div className="text-[11px] text-[#4E5D6C] mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                        <span>{COMPANY_VAULT_CATEGORY_LABELS[vDoc.category]}</span>
+                        <span>·</span>
+                        <span
+                          className={`font-semibold ${
+                            expiredAlready || expiredBeforeTender
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {expiredAlready
+                            ? `Bugün itibarıyla ${Math.abs(diffToday)} gün önce doldu`
+                            : expiredBeforeTender
+                            ? `İhale gününden (${formatTurkishDate(tender.tenderDate)}) önce doluyor!`
+                            : `Son ${diffToday} gün`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Kaybedilen İhale · Rakip & Fiyat Analizi Kartı */}
+          {tender.status === 'kaybedildi' && (
+            <div className="p-4 bg-orange-50/70 border border-orange-200 rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-orange-950">
+                  <TrendingDown className="w-4 h-4 text-orange-700 shrink-0" />
+                  <span>Kaybedilen İhale · Rakip &amp; Fiyat Analizi</span>
+                </div>
+                {tender.resultDate && (
+                  <span className="text-[11px] font-mono text-orange-900 tabular-nums">
+                    Sonuç Tarihi: {formatTurkishDate(tender.resultDate)}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <div className="text-orange-800">Kazanan Firma</div>
+                  <div className="font-semibold text-[#0B2239] mt-0.5">
+                    {tender.winnerCompany || 'Belirtilmedi'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-orange-800">Kazanan Teklif Fiyatı</div>
+                  <div className="font-mono font-semibold text-[#0B2239] mt-0.5 tabular-nums">
+                    {tender.winningPrice && tender.winningPrice > 0
+                      ? formatCurrency(
+                          tender.winningPrice,
+                          tender.winningCurrency || tender.currency
+                        )
+                      : 'Belirtilmedi'}
+                    {tender.winningPrice &&
+                    tender.winningPrice > 0 &&
+                    tender.estimatedAmount > 0 &&
+                    (tender.winningCurrency || tender.currency) === tender.currency ? (
+                      <span className="ml-1.5 text-[11px] text-orange-800">
+                        (
+                        {(
+                          ((tender.winningPrice - tender.estimatedAmount) /
+                            tender.estimatedAmount) *
+                          100
+                        ).toFixed(1)}
+                        %)
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-orange-800">Kaybetme Nedeni</div>
+                  <div className="font-semibold text-[#0B2239] mt-0.5">
+                    {tender.lossReason
+                      ? TENDER_LOSS_REASON_LABELS[tender.lossReason as TenderLossReason] ||
+                        tender.lossReason
+                      : 'Belirtilmedi'}
+                  </div>
+                </div>
+              </div>
+              {tender.lossDetail && (
+                <p className="text-xs text-[#0B2239] bg-white/80 border border-orange-200 rounded-lg p-2.5 leading-relaxed">
+                  {tender.lossDetail}
+                </p>
+              )}
             </div>
           )}
 
@@ -1509,7 +1700,14 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                           <button
                             type="button"
                             disabled={!permissions.canManageVault}
-                            onClick={() => toggleTenderDocVerified(tender.id, d.id, !d.verified)}
+                            onClick={() =>
+                              toggleTenderDocVerified(tender.id, d.id, !d.verified, {
+                                workspaceOwnerId,
+                                docName: d.name,
+                                actor,
+                                memberIds,
+                              })
+                            }
                             className={`inline-flex items-center gap-1 font-medium cursor-pointer disabled:cursor-not-allowed ${
                               d.verified ? 'text-[#007A53]' : 'text-amber-700'
                             }`}
@@ -2655,6 +2853,63 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                     onDuplicateForNewCompany={onDuplicateBidProductForNewCompany}
                     onCreateAccountingEntry={onCreateAccountingFromProduct}
                   />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* İşlem Kaydı (Audit Log) */}
+          <div className="pt-6 border-t border-[#DCE3EC] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-[#0B2239] flex items-center gap-2">
+                <History className="w-4 h-4 text-[#0066B3] shrink-0" />
+                <span>İşlem Kaydı (Kim, Ne Zaman, Ne Değiştirdi?)</span>
+              </h3>
+              <span className="text-xs font-mono text-[#4E5D6C] tabular-nums">
+                {auditLogs.length} kayıt
+              </span>
+            </div>
+
+            {auditLogs.length === 0 ? (
+              <div className="p-4 border border-dashed border-[#DCE3EC] rounded-lg text-xs text-[#4E5D6C]">
+                Bu ihale için henüz kaydedilmiş bir değişiklik günlüğü bulunmuyor. Bundan sonraki tüm düzenleme, onay ve doküman işlemleri burada listelenir.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#DCE3EC] border border-[#DCE3EC] rounded-xl bg-white">
+                {auditLogs.slice(0, 25).map((log) => (
+                  <div key={log.id} className="p-3.5 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#0066B3]">
+                        {AUDIT_ACTION_LABELS[log.action] || log.action}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[#4E5D6C]">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#0B2239]">
+                          <UserIcon className="w-3 h-3 text-[#4E5D6C]" />
+                          {log.actorName || log.actorEmail || 'Kullanıcı'}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatTurkishTimestamp(log.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs text-[#0B2239] font-medium">{log.summary}</p>
+                    {log.changes && log.changes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {log.changes.map((ch, idx) => (
+                          <div
+                            key={`${log.id}-${ch.field}-${idx}`}
+                            className="px-2 py-1 bg-[#F8FAFC] border border-[#DCE3EC] rounded text-[11px] flex flex-wrap items-center gap-1"
+                          >
+                            <span className="font-semibold text-[#0B2239]">{ch.label}:</span>
+                            <span className="text-red-700 line-through">{ch.oldValue}</span>
+                            <span className="text-[#4E5D6C]">→</span>
+                            <span className="text-[#007A53] font-medium">{ch.newValue}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             )}

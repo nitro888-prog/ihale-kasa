@@ -18,6 +18,10 @@ import {
   Receipt,
   Landmark,
   Briefcase,
+  Wallet,
+  ArrowLeftRight,
+  CalendarClock,
+  Target,
 } from 'lucide-react';
 import {
   ActorIdentity,
@@ -33,6 +37,7 @@ import {
   restoreRecycleBinItem,
 } from '../services/firestoreService';
 import { PreviewTarget } from './DocumentPreviewModal';
+import { trIncludes } from '../lib/turkishSearch';
 
 interface RecycleBinViewProps {
   uid: string;
@@ -71,6 +76,10 @@ const ENTITY_ICON: Record<RecycleBinEntityType, React.ComponentType<{ className?
   accounting_company: Building2,
   accounting_entry: Receipt,
   accounting_cheque: Landmark,
+  accounting_account: Wallet,
+  accounting_transfer: ArrowLeftRight,
+  accounting_recurring: CalendarClock,
+  accounting_goal: Target,
   project: Briefcase,
   project_transaction: Receipt,
   sales_quote: FileText,
@@ -102,6 +111,10 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
       accounting_company: 0,
       accounting_entry: 0,
       accounting_cheque: 0,
+      accounting_account: 0,
+      accounting_transfer: 0,
+      accounting_recurring: 0,
+      accounting_goal: 0,
       project: 0,
       project_transaction: 0,
       sales_quote: 0,
@@ -113,18 +126,18 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   }, [items]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return items.filter((it) => {
       if (filter !== 'all' && it.entityType !== filter) return false;
       if (!q) return true;
       return (
-        it.title.toLowerCase().includes(q) ||
-        it.subtitle.toLowerCase().includes(q) ||
-        it.deletedByName.toLowerCase().includes(q) ||
-        it.deletedByEmail.toLowerCase().includes(q) ||
-        it.createdByName.toLowerCase().includes(q) ||
-        it.createdByEmail.toLowerCase().includes(q) ||
-        it.parentTenderCode.toLowerCase().includes(q)
+        trIncludes(it.title, q) ||
+        trIncludes(it.subtitle, q) ||
+        trIncludes(it.deletedByName, q) ||
+        it.deletedByEmail.toLowerCase().includes(q.toLowerCase()) ||
+        trIncludes(it.createdByName, q) ||
+        it.createdByEmail.toLowerCase().includes(q.toLowerCase()) ||
+        trIncludes(it.parentTenderCode, q)
       );
     });
   }, [items, filter, search]);
@@ -215,6 +228,10 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                 { id: 'company_vault', label: 'Sabit Evraklar' },
                 { id: 'bid_product', label: 'Ürün Kartları' },
                 { id: 'accounting_entry', label: 'Ön Muhasebe' },
+                { id: 'accounting_account', label: 'Kasa & Banka' },
+                { id: 'accounting_transfer', label: 'Virmanlar' },
+                { id: 'accounting_recurring', label: 'Düzenli Planlar' },
+                { id: 'accounting_goal', label: 'Bütçe & Hedef' },
                 { id: 'accounting_cheque', label: 'Çekler' },
                 { id: 'accounting_company', label: 'Cari Firmalar' },
                 { id: 'project', label: 'Projeler' },
@@ -331,11 +348,23 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                         </span>
                       )}
 
-                    {item.entityType === 'accounting_cheque' &&
+                    {(item.entityType === 'accounting_cheque' ||
+                      item.entityType === 'accounting_transfer' ||
+                      item.entityType === 'accounting_recurring') &&
                       typeof p.amount === 'number' && (
                         <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
                           {formatCurrency(
                             p.amount,
+                            (p.currency as 'TRY' | 'USD' | 'EUR') || 'TRY'
+                          )}
+                        </span>
+                      )}
+
+                    {item.entityType === 'accounting_goal' &&
+                      typeof p.targetAmount === 'number' && (
+                        <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
+                          {formatCurrency(
+                            p.targetAmount,
                             (p.currency as 'TRY' | 'USD' | 'EUR') || 'TRY'
                           )}
                         </span>

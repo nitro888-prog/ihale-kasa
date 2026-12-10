@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckSquare,
   Copy,
@@ -27,6 +28,7 @@ import {
   formatBytes,
   formatCurrency,
   formatTurkishDate,
+  getDaysBetweenDates,
   getDaysDifference,
   getRelativeDayLabel,
   getTodayDateStr,
@@ -131,8 +133,7 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
     );
   }
 
-  const isLocked =
-    selectedTender.status === 'sonuclandi' || selectedTender.status === 'iptal';
+  const isLocked = selectedTender.status === 'iptal';
 
   const getCountdownText = (): string => {
     const [y, m, d] = selectedTender.tenderDate.split('-').map(Number);
@@ -162,10 +163,19 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
 
   const handleToggleChecklist = async (key: keyof TenderChecklist) => {
     if (isLocked || !canEditTender) return;
-    await updateTenderChecklist(selectedTender.id, {
-      ...selectedTender.checklist,
-      [key]: !selectedTender.checklist[key],
-    });
+    await updateTenderChecklist(
+      selectedTender.id,
+      {
+        ...selectedTender.checklist,
+        [key]: !selectedTender.checklist[key],
+      },
+      {
+        workspaceOwnerId,
+        previousTender: selectedTender,
+        actor,
+        memberIds,
+      }
+    );
   };
 
   const handleQuickUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -192,6 +202,31 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
     (i) => selectedTender.checklist?.[i.key]
   ).length;
   const isToday = selectedTender.tenderDate === todayStr;
+
+  const vaultChecks = companyVault.map((cv) => {
+    const daysFromToday = cv.expiryDate ? getDaysDifference(cv.expiryDate) : null;
+    const daysToTender = cv.expiryDate
+      ? getDaysBetweenDates(selectedTender.tenderDate, cv.expiryDate)
+      : null;
+    const isExpiredToday = daysFromToday !== null && daysFromToday < 0;
+    const isExpiredOnTenderDay = daysToTender !== null && daysToTender < 0;
+    const isExpiringSoon = daysFromToday !== null && daysFromToday >= 0 && daysFromToday <= 30;
+    return {
+      doc: cv,
+      daysFromToday,
+      daysToTender,
+      isExpiredToday,
+      isExpiredOnTenderDay,
+      isExpiringSoon,
+    };
+  });
+
+  const riskyVaultItems = vaultChecks.filter(
+    (v) => v.isExpiredToday || v.isExpiredOnTenderDay || v.isExpiringSoon
+  );
+  const expiredOnTenderDayItems = vaultChecks.filter(
+    (v) => v.isExpiredToday || v.isExpiredOnTenderDay
+  );
 
   return (
     <div className="space-y-6">
@@ -422,11 +457,32 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
                     Firma Sabit Evrakları ({companyVault.length})
                   </h2>
                   <p className="text-xs text-[#4E5D6C]">
-                    İmza sirküleri, vergi levhası ve yeterlik belgeleriniz her ihalede hazır
+                    İmza sirküleri, vergi levhası ve yeterlik belgeleriniz ihale tarihi ({formatTurkishDate(selectedTender.tenderDate)}) için kontrol edilir
                   </p>
                 </div>
               </div>
             </div>
+
+            {riskyVaultItems.length > 0 && (
+              <div
+                role="alert"
+                className={`px-5 py-3 border-b flex items-start gap-2.5 text-xs ${
+                  expiredOnTenderDayItems.length > 0
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    İhale Günü Belge Geçerlilik Kontrolü:
+                  </span>{' '}
+                  {expiredOnTenderDayItems.length > 0
+                    ? `${expiredOnTenderDayItems.length} sabit belgenizin geçerlilik süresi bugün veya ihale gününden (${formatTurkishDate(selectedTender.tenderDate)}) önce doluyor.`
+                    : `${riskyVaultItems.length} sabit belgenizin geçerlilik süresi 30 gün içinde dolacak.`}
+                </div>
+              </div>
+            )}
 
             {companyVault.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#4E5D6C]">
@@ -435,46 +491,63 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-[#DCE3EC]">
-                {companyVault.map((cv) => (
-                  <button
-                    key={cv.id}
-                    type="button"
-                    onClick={() =>
-                      onPreview({
-                        name: cv.name,
-                        mimeType: cv.mimeType,
-                        sizeBytes: cv.sizeBytes,
-                        sha256: cv.sha256,
-                        categoryLabel: COMPANY_VAULT_CATEGORY_LABELS[cv.category],
-                        loadBlob: () => downloadCompanyVaultBlob(uid, workspaceOwnerId, cv),
-                      })
-                    }
-                    className="w-full min-h-[56px] px-5 py-3 flex items-center justify-between gap-4 text-left hover:bg-[#F3F6FA]/70 transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-[#0B2239] truncate">
-                        {cv.name}
+                {vaultChecks.map(
+                  ({ doc: cv, daysFromToday, isExpiredToday, isExpiredOnTenderDay, isExpiringSoon }) => (
+                    <button
+                      key={cv.id}
+                      type="button"
+                      onClick={() =>
+                        onPreview({
+                          name: cv.name,
+                          mimeType: cv.mimeType,
+                          sizeBytes: cv.sizeBytes,
+                          sha256: cv.sha256,
+                          categoryLabel: COMPANY_VAULT_CATEGORY_LABELS[cv.category],
+                          loadBlob: () => downloadCompanyVaultBlob(uid, workspaceOwnerId, cv),
+                        })
+                      }
+                      className="w-full min-h-[56px] px-5 py-3 flex items-center justify-between gap-4 text-left hover:bg-[#F3F6FA]/70 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#0B2239] truncate">
+                          {cv.name}
+                        </div>
+                        <div className="text-xs text-[#4E5D6C] mt-0.5 flex flex-wrap items-center gap-x-2">
+                          <span>{COMPANY_VAULT_CATEGORY_LABELS[cv.category]}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">{formatBytes(cv.sizeBytes)}</span>
+                          {cv.expiryDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
+                                  isExpiredToday || isExpiredOnTenderDay
+                                    ? 'text-red-700'
+                                    : isExpiringSoon
+                                    ? 'text-amber-700'
+                                    : 'text-[#007A53]'
+                                }`}
+                              >
+                                Geçerlilik: {formatTurkishDate(cv.expiryDate)}
+                                {isExpiredToday
+                                  ? ' (Süresi Doldu)'
+                                  : isExpiredOnTenderDay
+                                  ? ' (İhale Gününde Geçersiz!)'
+                                  : isExpiringSoon && daysFromToday !== null
+                                  ? ` (${daysFromToday} gün kaldı)`
+                                  : ''}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-[#4E5D6C] mt-0.5 flex flex-wrap items-center gap-x-2">
-                        <span>{COMPANY_VAULT_CATEGORY_LABELS[cv.category]}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{formatBytes(cv.sizeBytes)}</span>
-                        {cv.expiryDate && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              Geçerlilik: {formatTurkishDate(cv.expiryDate)}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <span className="min-h-[40px] px-3 inline-flex items-center gap-1.5 bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg shrink-0">
-                      <Eye className="w-4 h-4" />
-                      <span>Aç</span>
-                    </span>
-                  </button>
-                ))}
+                      <span className="min-h-[40px] px-3 inline-flex items-center gap-1.5 bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg shrink-0">
+                        <Eye className="w-4 h-4" />
+                        <span>Aç</span>
+                      </span>
+                    </button>
+                  )
+                )}
               </div>
             )}
           </section>

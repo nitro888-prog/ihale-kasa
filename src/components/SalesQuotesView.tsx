@@ -22,6 +22,7 @@ import {
 } from '../types/tender';
 import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
 import { downloadSalesQuotePdf } from '../lib/salesQuotePdf';
+import { trIncludes } from '../lib/turkishSearch';
 
 interface SalesQuotesViewProps {
   quotes: SalesQuote[];
@@ -73,7 +74,7 @@ export const SalesQuotesView: React.FC<SalesQuotesViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const filteredQuotes = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return quotes.filter((item) => {
       if (docTypeFilter !== 'all' && item.docType !== docTypeFilter) return false;
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
@@ -81,15 +82,15 @@ export const SalesQuotesView: React.FC<SalesQuotesViewProps> = ({
       if (!q) return true;
       const inItems = (item.items || []).some(
         (it) =>
-          it.materialName.toLowerCase().includes(q) ||
-          it.stockNumber.toLowerCase().includes(q) ||
-          it.partNumber.toLowerCase().includes(q)
+          trIncludes(it.materialName, q) ||
+          trIncludes(it.stockNumber, q) ||
+          trIncludes(it.partNumber, q)
       );
       return (
-        item.quoteNumber.toLowerCase().includes(q) ||
-        item.customerName.toLowerCase().includes(q) ||
-        item.title.toLowerCase().includes(q) ||
-        (item.linkedProjectCode || '').toLowerCase().includes(q) ||
+        trIncludes(item.quoteNumber, q) ||
+        trIncludes(item.customerName, q) ||
+        trIncludes(item.title, q) ||
+        trIncludes(item.linkedProjectCode || '', q) ||
         inItems
       );
     });
