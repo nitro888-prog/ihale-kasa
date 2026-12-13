@@ -180,7 +180,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   const assignedManagers = getProjectManagers(project);
   const assignedManagerSummary = formatProjectManagerNames(project);
   const isManager = isProjectManager(project, currentUid);
-  const canDeleteOwnProject = isManager && isOwnRecord(project, currentUid);
+  const canDeleteOwnProject = Boolean(isAdmin || (isManager && isOwnRecord(project, currentUid)));
   const linkedTender = project.tenderId
     ? tenders.find((t) => t.id === project.tenderId) || null
     : null;
@@ -781,7 +781,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
               <div className="border border-[#DCE3EC] rounded-xl divide-y divide-[#DCE3EC] overflow-hidden">
                 {filteredTxs.map((tx) => {
                   const isIncome = isProjectIncomeTx(tx.txType);
-                  const canDeleteTx = isManager && isOwnRecord(tx, currentUid);
+                  const canDeleteTx = Boolean(isAdmin || (isManager && isOwnRecord(tx, currentUid)));
                   const isBusy = busyTxId === tx.id;
                   return (
                     <div

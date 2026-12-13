@@ -24,6 +24,9 @@ const ACTION_BADGE_CLASSES: Record<AuditLogAction, string> = {
   doc_verify: 'text-[#007A53]',
   doc_delete: 'text-red-700',
   delete: 'text-red-700',
+  delete_request_create: 'text-amber-700',
+  delete_request_approve: 'text-[#007A53]',
+  delete_request_reject: 'text-red-700',
 };
 
 export const AuditLogModal: React.FC<AuditLogModalProps> = ({

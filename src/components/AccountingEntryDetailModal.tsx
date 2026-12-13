@@ -34,6 +34,7 @@ interface AccountingEntryDetailModalProps {
   companies: AccountingCompany[];
   tenders: Tender[];
   currentUid?: string;
+  isAdmin?: boolean;
   canManage?: boolean;
   onClose: () => void;
   onEdit: (entry: AccountingEntry) => void;
@@ -48,6 +49,7 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
   companies,
   tenders,
   currentUid = '',
+  isAdmin = false,
   canManage = true,
   onClose,
   onEdit,
@@ -97,7 +99,8 @@ export const AccountingEntryDetailModal: React.FC<AccountingEntryDetailModalProp
 
   if (!entry) return null;
 
-  const canDeleteOwn = canManage && (currentUid ? isOwnRecord(entry, currentUid) : true);
+  const canDeleteOwn =
+    Boolean(isAdmin) || (canManage && (currentUid ? isOwnRecord(entry, currentUid) : true));
   const remainingAmount = Math.max(0, entry.totalAmount - (entry.paidAmount || 0));
 
   const handleCopy = async (text: string, key: string) => {

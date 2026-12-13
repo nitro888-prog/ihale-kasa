@@ -75,6 +75,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 }) => {
   const [seeding, setSeeding] = useState(false);
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
+  const [quickActionError, setQuickActionError] = useState<string | null>(null);
   const todayStr = getTodayDateStr();
   const currentMonthPrefix = todayStr.slice(0, 7);
 
@@ -119,8 +120,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const handleQuickAction = async (tender: Tender, status: TenderStatus) => {
     if (!onQuickOutcome) return;
     setQuickBusyId(tender.id);
+    setQuickActionError(null);
     try {
       await onQuickOutcome(tender, status);
+    } catch (err) {
+      setQuickActionError(
+        err instanceof Error ? err.message : 'İhale sonucu güncellenemedi.'
+      );
     } finally {
       setQuickBusyId(null);
     }
@@ -230,6 +236,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </section>
+
+      {quickActionError && (
+        <div
+          role="alert"
+          className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-800 font-medium"
+        >
+          <span>{quickActionError}</span>
+          <button
+            type="button"
+            onClick={() => setQuickActionError(null)}
+            className="text-red-700 hover:underline font-semibold cursor-pointer shrink-0"
+          >
+            Kapat
+          </button>
+        </div>
+      )}
 
       {/* Belge Geçerlilik Uyarısı Şeridi */}
       {expiringVaultDocs.length > 0 && (

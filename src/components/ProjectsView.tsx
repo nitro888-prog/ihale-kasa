@@ -37,6 +37,7 @@ import { trIncludes } from '../lib/turkishSearch';
 
 interface ProjectsViewProps {
   currentUid: string;
+  isAdmin?: boolean;
   projects: Project[];
   transactions: ProjectTransaction[];
   tenders: Tender[];
@@ -89,6 +90,7 @@ function escapeCsvCell(val: string | number): string {
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
   currentUid,
+  isAdmin = false,
   projects,
   transactions,
   tenders,
@@ -1051,7 +1053,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     const parent = projectMap.get(tx.projectId);
                     const isManager = Boolean(parent && isProjectManager(parent, currentUid));
                     const isIncome = isProjectIncomeTx(tx.txType);
-                    const canDel = Boolean(parent && isManager && isOwnRecord(tx, currentUid));
+                    const canDel = Boolean(isAdmin || (parent && isManager && isOwnRecord(tx, currentUid)));
 
                     return (
                       <tr key={tx.id} className="hover:bg-[#F3F6FA]/60">

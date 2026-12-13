@@ -1166,7 +1166,7 @@
         "entityType": { "type": "string", "enum": ["tender", "tender_document", "company_vault", "user"] },
         "entityId": { "type": "string", "maxLength": 128 },
         "entityTitle": { "type": "string", "maxLength": 200 },
-        "action": { "type": "string", "enum": ["create", "update", "status_change", "checklist", "doc_upload", "doc_verify", "doc_delete", "delete"] },
+        "action": { "type": "string", "enum": ["create", "update", "status_change", "checklist", "doc_upload", "doc_verify", "doc_delete", "delete", "delete_request_create", "delete_request_approve", "delete_request_reject"] },
         "summary": { "type": "string", "maxLength": 300 },
         "changes": { "type": "array" },
         "actorUid": { "type": "string", "maxLength": 128 },
@@ -1193,6 +1193,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "ownerId", "displayName", "department", "role", "status", "updatedAt"]
+    },
+    "DeleteRequest": {
+      "title": "DeleteRequest",
+      "description": "Yetkisi olmayan kullanıcıların ihale veya doküman silme talepleri (yönetici onaylı)",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "entityType": { "type": "string", "enum": ["tender", "tender_document", "company_vault"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "parentTenderId": { "type": "string", "maxLength": 128 },
+        "parentTenderCode": { "type": "string", "maxLength": 64 },
+        "entityTitle": { "type": "string", "maxLength": 200 },
+        "entitySubtitle": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedBy": { "type": "string", "maxLength": 128 },
+        "requestedByEmail": { "type": "string", "maxLength": 120 },
+        "requestedByName": { "type": "string", "maxLength": 100 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 100 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "entityType", "entityId", "parentTenderId", "parentTenderCode",
+        "entityTitle", "entitySubtitle", "reason", "status",
+        "requestedBy", "requestedByEmail", "requestedByName",
+        "reviewedBy", "reviewedByName", "reviewNote", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1295,6 +1326,10 @@
     "/workspaceMembers/{memberId}": {
       "schema": { "$ref": "#/entities/WorkspaceMemberSummary" },
       "description": "Çalışma alanı ekip dizini (rol ve görev listesi)"
+    },
+    "/deleteRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeleteRequest" },
+      "description": "Yönetici onayına sunulan silme talepleri"
     }
   }
 }

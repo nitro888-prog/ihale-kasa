@@ -937,6 +937,45 @@ export const RECYCLE_BIN_ENTITY_LABELS: Record<RecycleBinEntityType, string> = {
   sales_quote: 'Teklif / Proforma Kaydı',
 };
 
+export type DeleteRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export type DeleteRequestEntityType = 'tender' | 'tender_document' | 'company_vault';
+
+export interface DeleteRequest {
+  id: string;
+  ownerId: string;
+  entityType: DeleteRequestEntityType;
+  entityId: string;
+  parentTenderId: string;
+  parentTenderCode: string;
+  entityTitle: string;
+  entitySubtitle: string;
+  reason: string;
+  status: DeleteRequestStatus;
+  requestedBy: string;
+  requestedByEmail: string;
+  requestedByName: string;
+  reviewedBy: string;
+  reviewedByName: string;
+  reviewNote: string;
+  reviewedAt?: unknown;
+  memberIds?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const DELETE_REQUEST_ENTITY_LABELS: Record<DeleteRequestEntityType, string> = {
+  tender: 'İhale Kaydı',
+  tender_document: 'İhale Dokümanı',
+  company_vault: 'Sabit Firma Evrakı',
+};
+
+export const DELETE_REQUEST_STATUS_LABELS: Record<DeleteRequestStatus, string> = {
+  pending: 'Yönetici Onayı Bekliyor',
+  approved: 'Onaylandı ve Silindi',
+  rejected: 'Reddedildi',
+};
+
 export type UserRole =
   | 'admin'
   | 'ihale_sorumlusu'
@@ -1042,7 +1081,10 @@ export type AuditLogAction =
   | 'doc_upload'
   | 'doc_verify'
   | 'doc_delete'
-  | 'delete';
+  | 'delete'
+  | 'delete_request_create'
+  | 'delete_request_approve'
+  | 'delete_request_reject';
 
 export const AUDIT_ACTION_LABELS: Record<AuditLogAction, string> = {
   create: 'Yeni Kayıt',
@@ -1053,6 +1095,9 @@ export const AUDIT_ACTION_LABELS: Record<AuditLogAction, string> = {
   doc_verify: 'Doküman Onayı',
   doc_delete: 'Doküman Silme',
   delete: 'Kayıt Silme',
+  delete_request_create: 'Silme Onayı Talebi',
+  delete_request_approve: 'Silme Talebi Onaylandı',
+  delete_request_reject: 'Silme Talebi Reddedildi',
 };
 
 export interface AuditLogChange {
@@ -1199,6 +1244,7 @@ export const SCHEMA_LIMITS = {
   WINNER_COMPANY_MAX: 160,
   LOSS_DETAIL_MAX: 1000,
   AUDIT_SUMMARY_MAX: 300,
+  DELETE_REQUEST_REASON_MAX: 500,
   NOTIFICATION_EMAILS_MAX: 300,
   MAX_FILE_BYTES: 10 * 1024 * 1024, // 10 MB
   CHUNK_CHAR_SIZE: 450000,

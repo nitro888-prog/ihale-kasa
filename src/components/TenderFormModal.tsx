@@ -128,6 +128,13 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       status === 'kaybedildi' ||
       status === 'sonuclandi' ||
       status === 'iptal';
+    const normalizeTime = (rawTime: string): string => {
+      const m = (rawTime || '').trim().match(/^(\d{1,2}):(\d{1,2})$/);
+      if (!m) return '10:00';
+      const hh = Math.min(23, Math.max(0, Number(m[1])));
+      const mm = Math.min(59, Math.max(0, Number(m[2])));
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    };
     try {
       await onSubmit({
         trackingCode: trackingCode.trim(),
@@ -135,11 +142,11 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         title: title.trim(),
         authority: authority.trim(),
         tenderDate,
-        tenderTime: tenderTime || '10:00',
+        tenderTime: normalizeTime(tenderTime),
         location: location.trim(),
         procurementType,
-        estimatedAmount: Number(estimatedAmount) || 0,
-        bidBondAmount: Number(bidBondAmount) || 0,
+        estimatedAmount: Math.max(0, Number(estimatedAmount) || 0),
+        bidBondAmount: Math.max(0, Number(bidBondAmount) || 0),
         currency,
         status,
         notes: notes.trim(),

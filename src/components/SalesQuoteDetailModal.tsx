@@ -32,6 +32,7 @@ interface SalesQuoteDetailModalProps {
   quote: SalesQuote | null;
   companyProfile: CompanyProfile | null;
   currentUid: string;
+  isAdmin?: boolean;
   canManageQuotes: boolean;
   canViewProjects: boolean;
   disableEscClose?: boolean;
@@ -62,6 +63,7 @@ export const SalesQuoteDetailModal: React.FC<SalesQuoteDetailModalProps> = ({
   quote,
   companyProfile,
   currentUid,
+  isAdmin = false,
   canManageQuotes,
   canViewProjects,
   disableEscClose = false,
@@ -95,7 +97,7 @@ export const SalesQuoteDetailModal: React.FC<SalesQuoteDetailModalProps> = ({
 
   if (!quote) return null;
 
-  const canDeleteOwn = canManageQuotes && isOwnRecord(quote, currentUid);
+  const canDeleteOwn = Boolean(isAdmin) || (canManageQuotes && isOwnRecord(quote, currentUid));
 
   const handleDownloadPdf = async (mode: SalesQuoteDocType) => {
     setPdfBusyMode(mode);

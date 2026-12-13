@@ -22,17 +22,24 @@ import {
   ArrowLeftRight,
   CalendarClock,
   Target,
+  ShieldAlert,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   ActorIdentity,
+  DELETE_REQUEST_ENTITY_LABELS,
+  DELETE_REQUEST_STATUS_LABELS,
+  DeleteRequest,
   RECYCLE_BIN_ENTITY_LABELS,
   RecycleBinEntityType,
   RecycleBinItem,
   Tender,
 } from '../types/tender';
-import { formatBytes, formatCurrency } from '../lib/trackingAndCalendar';
+import { formatBytes, formatCurrency, formatTurkishTimestamp } from '../lib/trackingAndCalendar';
 import {
   downloadRecycleBinBlob,
+  emptyRecycleBin,
   permanentlyDeleteRecycleBinItem,
   restoreRecycleBinItem,
 } from '../services/firestoreService';
@@ -46,6 +53,10 @@ interface RecycleBinViewProps {
   memberIds?: string[];
   items: RecycleBinItem[];
   tenders: Tender[];
+  isAdmin?: boolean;
+  deleteRequests?: DeleteRequest[];
+  onApproveDeleteRequest?: (req: DeleteRequest, reviewNote?: string) => Promise<void>;
+  onRejectDeleteRequest?: (req: DeleteRequest, reviewNote?: string) => Promise<void>;
   onPreview: (target: PreviewTarget) => void;
 }
 
@@ -92,6 +103,10 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   memberIds,
   items,
   tenders,
+  isAdmin = false,
+  deleteRequests = [],
+  onApproveDeleteRequest,
+  onRejectDeleteRequest,
   onPreview,
 }) => {
   const [filter, setFilter] = useState<TrashFilter>('all');
@@ -100,6 +115,20 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [busyReqId, setBusyReqId] = useState<string | null>(null);
+  const [showReviewedRequests, setShowReviewedRequests] = useState(false);
+  const [confirmEmptyAll, setConfirmEmptyAll] = useState(false);
+  const [emptyingAll, setEmptyingAll] = useState(false);
+
+  const pendingRequests = useMemo(
+    () => deleteRequests.filter((r) => r.status === 'pending'),
+    [deleteRequests]
+  );
+  const reviewedRequests = useMemo(
+    () => deleteRequests.filter((r) => r.status !== 'pending'),
+    [deleteRequests]
+  );
 
   const counts = useMemo(() => {
     const map: Record<TrashFilter, number> = {
@@ -147,7 +176,9 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     setActionError(null);
     setActionSuccess(null);
     try {
-      await restoreRecycleBinItem(uid, workspaceOwnerId, item, actor, tenders, memberIds);
+      await restoreRecycleBinItem(uid, workspaceOwnerId, item, actor, tenders, memberIds, {
+        isAdmin,
+      });
       setActionSuccess(`"${item.title}" başarıyla geri yüklendi.`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Kayıt geri yüklenemedi.');
@@ -161,13 +192,63 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     setActionError(null);
     setActionSuccess(null);
     try {
-      await permanentlyDeleteRecycleBinItem(uid, workspaceOwnerId, item);
+      await permanentlyDeleteRecycleBinItem(uid, workspaceOwnerId, item, { isAdmin });
       setConfirmPurgeId(null);
       setActionSuccess(`"${item.title}" geri dönüşüm kutusundan kalıcı olarak silindi.`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Kalıcı silme işlemi başarısız oldu.');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleApproveReq = async (req: DeleteRequest) => {
+    if (!onApproveDeleteRequest) return;
+    setBusyReqId(req.id);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      await onApproveDeleteRequest(req, reviewNotes[req.id] || '');
+      setActionSuccess(`"${req.entityTitle}" silme talebi onaylandı ve geri dönüşüm kutusuna taşındı.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Silme talebi onaylanamadı.');
+    } finally {
+      setBusyReqId(null);
+    }
+  };
+
+  const handleRejectReq = async (req: DeleteRequest) => {
+    if (!onRejectDeleteRequest) return;
+    setBusyReqId(req.id);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      await onRejectDeleteRequest(req, reviewNotes[req.id] || '');
+      setActionSuccess(`"${req.entityTitle}" silme talebi reddedildi.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Silme talebi reddedilemedi.');
+    } finally {
+      setBusyReqId(null);
+    }
+  };
+
+  const handleEmptyRecycleBin = async () => {
+    if (!isAdmin) return;
+    setEmptyingAll(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const deletedDocs = await emptyRecycleBin(uid, workspaceOwnerId, items, { isAdmin: true });
+      setConfirmEmptyAll(false);
+      setActionSuccess(
+        `Geri dönüşüm kutusu tamamen boşaltıldı (${deletedDocs} kayıt/parça kalıcı olarak silindi).`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Geri dönüşüm kutusu boşaltılamadı.'
+      );
+    } finally {
+      setEmptyingAll(false);
     }
   };
 
@@ -181,18 +262,54 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
           </div>
           <div>
             <h2 className="font-display text-base font-bold text-[#0B2239]">
-              Geri Dönüşüm Kutusu ve Silme Denetim Kaydı
+              Geri Dönüşüm Kutusu, Silme Onay Talepleri ve Denetim Kaydı
             </h2>
             <p className="text-xs text-[#4E5D6C] mt-1 leading-relaxed max-w-2xl">
-              Her kullanıcı yalnızca kendi oluşturduğu kayıtları silebilir. Silinen ihaleler, dokümanlar ve teklif ürün kartları silenin kimliğiyle birlikte burada saklanır. Yalnızca kaydı silen kullanıcı geri yükleyebilir veya kalıcı olarak silebilir.
+              {isAdmin
+                ? 'Yönetici yetkisiyle diğer kullanıcıların silme taleplerini onaylayabilir, ayrıca tüm kullanıcıların yüklediği ihale ve dosyaları doğrudan silebilir veya geri yükleyebilirsiniz.'
+                : 'Yetkiniz olmayan veya başka bir kullanıcı tarafından oluşturulan kayıtları silmek istediğinizde yönetici onayı talep edebilirsiniz. Talepleriniz ve geri dönüşüm kutusu kayıtları burada izlenir.'}
             </p>
           </div>
         </div>
-        <div className="text-right shrink-0">
-          <div className="text-[11px] text-[#4E5D6C]">Saklanan Kayıt</div>
-          <div className="text-2xl font-mono font-bold text-[#0B2239] tabular-nums">
-            {items.length}
+        <div className="flex flex-col sm:items-end gap-2 shrink-0">
+          <div className="text-right">
+            <div className="text-[11px] text-[#4E5D6C]">Saklanan Kayıt</div>
+            <div className="text-2xl font-mono font-bold text-[#0B2239] tabular-nums">
+              {items.length}
+            </div>
           </div>
+          {isAdmin && items.length > 0 && (
+            confirmEmptyAll ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={emptyingAll}
+                  onClick={handleEmptyRecycleBin}
+                  className="min-h-[36px] px-3 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  {emptyingAll && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{emptyingAll ? 'Boşaltılıyor…' : 'Tümünü Kalıcı Sil'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={emptyingAll}
+                  onClick={() => setConfirmEmptyAll(false)}
+                  className="min-h-[36px] px-3 border border-[#DCE3EC] bg-white hover:bg-[#F3F6FA] text-xs font-medium text-[#0B2239] rounded-lg cursor-pointer"
+                >
+                  Vazgeç
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmEmptyAll(true)}
+                className="min-h-[36px] px-3 inline-flex items-center gap-1.5 border border-red-300 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-semibold rounded-lg cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Geri Dönüşüm Kutusunu Boşalt</span>
+              </button>
+            )
+          )}
         </div>
       </div>
 
@@ -214,6 +331,168 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
           <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{actionSuccess}</span>
         </div>
+      )}
+
+      {/* Silme Onay Talepleri Paneli */}
+      {(pendingRequests.length > 0 || reviewedRequests.length > 0) && (
+        <section className="bg-white border border-[#DCE3EC] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#DCE3EC] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#0B2239]">
+                  Silme Onay Talepleri ({pendingRequests.length} Bekleyen)
+                </h3>
+                <p className="text-xs text-[#4E5D6C]">
+                  {isAdmin
+                    ? 'Onayladığınız taleplerde hedef kayıt otomatik olarak geri dönüşüm kutusuna taşınır.'
+                    : 'Gönderdiğiniz silme taleplerinin yönetici onay durumunu buradan takip edebilirsiniz.'}
+                </p>
+              </div>
+            </div>
+            {reviewedRequests.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowReviewedRequests((prev) => !prev)}
+                className="min-h-[36px] px-3 border border-[#DCE3EC] bg-white hover:bg-[#F3F6FA] text-xs font-semibold text-[#0B2239] rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                {showReviewedRequests
+                  ? 'Geçmiş Talepleri Gizle'
+                  : `Sonuçlanan Talepler (${reviewedRequests.length})`}
+              </button>
+            )}
+          </div>
+
+          {pendingRequests.length === 0 ? (
+            <div className="p-5 text-xs text-[#4E5D6C]">
+              Şu anda onay bekleyen yeni silme talebi bulunmuyor.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#DCE3EC]">
+              {pendingRequests.map((req) => {
+                const isReqBusy = busyReqId === req.id;
+                return (
+                  <div
+                    key={req.id}
+                    className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-amber-50/30"
+                  >
+                    <div className="min-w-0 space-y-1.5 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-[#0066B3]">
+                          {DELETE_REQUEST_ENTITY_LABELS[req.entityType]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-amber-800">
+                          {DELETE_REQUEST_STATUS_LABELS[req.status]}
+                        </span>
+                        {req.parentTenderCode && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[#0B2239] tabular-nums">
+                              {req.parentTenderCode}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-sm font-bold text-[#0B2239]">
+                        {req.entityTitle}
+                      </div>
+                      {req.entitySubtitle && (
+                        <div className="text-xs text-[#4E5D6C]">{req.entitySubtitle}</div>
+                      )}
+                      <div className="text-xs text-[#4E5D6C] flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>
+                          Talep Eden:{' '}
+                          <strong className="text-[#0B2239]">
+                            {req.requestedByName || req.requestedByEmail}
+                          </strong>
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatTurkishTimestamp(req.createdAt)}
+                        </span>
+                      </div>
+                      {req.reason && (
+                        <div className="text-xs text-[#0B2239] bg-white border border-[#DCE3EC] rounded-lg px-3 py-2 mt-1">
+                          Gerekçe: {req.reason}
+                        </div>
+                      )}
+                    </div>
+
+                    {isAdmin && (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+                        <input
+                          type="text"
+                          value={reviewNotes[req.id] || ''}
+                          onChange={(e) =>
+                            setReviewNotes((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Yönetici notu (isteğe bağlı)…"
+                          maxLength={500}
+                          className="min-h-[40px] w-full sm:w-48 px-3 py-1.5 bg-white border border-[#DCE3EC] rounded-lg text-xs text-[#0B2239] focus:outline-none focus:ring-2 focus:ring-[#0066B3]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isReqBusy}
+                          onClick={() => handleApproveReq(req)}
+                          className="min-h-[40px] px-3.5 inline-flex items-center justify-center gap-1.5 bg-[#007A53] hover:bg-[#006344] text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isReqBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          <span>Onayla ve Sil</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isReqBusy}
+                          onClick={() => handleRejectReq(req)}
+                          className="min-h-[40px] px-3 inline-flex items-center justify-center gap-1.5 border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Reddet</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {showReviewedRequests && reviewedRequests.length > 0 && (
+            <div className="border-t border-[#DCE3EC] divide-y divide-[#DCE3EC] bg-[#F8FAFC]/60">
+              {reviewedRequests.slice(0, 15).map((req) => (
+                <div
+                  key={req.id}
+                  className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#0B2239] truncate">
+                      {DELETE_REQUEST_ENTITY_LABELS[req.entityType]} · {req.entityTitle}
+                    </div>
+                    <div className="text-[#4E5D6C] mt-0.5">
+                      Talep: {req.requestedByName} · Karar: {req.reviewedByName || 'Yönetici'}{' '}
+                      ({formatTurkishTimestamp(req.reviewedAt)})
+                      {req.reviewNote ? ` · Not: "${req.reviewNote}"` : ''}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-semibold whitespace-nowrap ${
+                      req.status === 'approved' ? 'text-[#007A53]' : 'text-red-700'
+                    }`}
+                  >
+                    {DELETE_REQUEST_STATUS_LABELS[req.status]}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Filter & Search Toolbar */}
@@ -298,7 +577,7 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
         <div className="bg-white border border-[#DCE3EC] rounded-xl divide-y divide-[#DCE3EC] overflow-hidden">
           {filtered.map((item) => {
             const Icon = ENTITY_ICON[item.entityType] || FileText;
-            const isDeleter = item.deletedBy === uid;
+            const isDeleter = Boolean(isAdmin || item.deletedBy === uid);
             const isBusy = busyId === item.id;
             const p = item.payload || {};
             const hasBinary = item.chunkCount > 0;

@@ -7,14 +7,24 @@ import {
   CalendarPlus,
   Zap,
   ExternalLink,
+  Trash2,
+  ShieldAlert,
+  User as UserIcon,
 } from 'lucide-react';
-import { CompanyProfile, STATUS_LABELS, Tender } from '../types/tender';
+import {
+  CompanyProfile,
+  DeleteRequest,
+  isOwnRecord,
+  STATUS_LABELS,
+  Tender,
+} from '../types/tender';
 import {
   downloadAllTendersICS,
   downloadTenderICS,
   formatCurrency,
   formatTurkishDate,
   formatTurkishDayMonth,
+  formatTurkishTimestamp,
   getGoogleCalendarUrl,
   getMonthGrid,
   getMonthTitle,
@@ -22,6 +32,7 @@ import {
   getTodayDateStr,
   getTurkishDayHeaders,
 } from '../lib/trackingAndCalendar';
+import { DeleteRequestTarget } from './DeleteRequestModal';
 
 interface CalendarViewProps {
   tenders: Tender[];
@@ -30,6 +41,12 @@ interface CalendarViewProps {
   onNewTenderOnDate: (dateStr: string) => void;
   onOpenTenderDay: (tenderId: string) => void;
   canCreateTender?: boolean;
+  currentUid?: string;
+  isAdmin?: boolean;
+  canDeleteTender?: boolean;
+  deleteRequests?: DeleteRequest[];
+  onDeleteTender?: (tender: Tender, options?: { permanent?: boolean }) => Promise<void>;
+  onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
@@ -39,12 +56,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onNewTenderOnDate,
   onOpenTenderDay,
   canCreateTender = true,
+  currentUid = '',
+  isAdmin = false,
+  canDeleteTender = false,
+  deleteRequests = [],
+  onDeleteTender,
+  onRequestDelete,
 }) => {
   const todayStr = getTodayDateStr();
   const [todayY, todayM] = todayStr.split('-').map(Number);
   const [viewYear, setViewYear] = useState(todayY);
   const [viewMonth, setViewMonth] = useState((todayM || 1) - 1);
   const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const cells = useMemo(() => getMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const dayHeaders = getTurkishDayHeaders();
@@ -243,7 +269,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               ? 'bg-red-50 border-red-200 text-red-900'
                               : 'bg-[#F3F6FA]/70 border-[#DCE3EC] text-[#0B2239] hover:border-[#0066B3]'
                           }`}
-                          title={`${t.trackingCode} — ${t.title}`}
+                          title={`${t.trackingCode} — ${t.title} · Kayıt: ${
+                            t.createdByName || t.createdByEmail || 'Sistem'
+                          } (${formatTurkishTimestamp(t.createdAt)})`}
                         >
                           <div className="font-mono font-semibold tabular-nums truncate">
                             {t.tenderTime} · {t.trackingCode}
@@ -287,6 +315,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             )}
           </div>
 
+          {deleteError && (
+            <div
+              role="alert"
+              className="mx-4 mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium"
+            >
+              {deleteError}
+            </div>
+          )}
+
           {selectedDayTenders.length === 0 ? (
             <div className="p-8 text-center space-y-3">
               <p className="text-xs text-[#4E5D6C]">
@@ -304,89 +341,225 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-[#DCE3EC]">
-              {selectedDayTenders.map((t) => (
-                <div key={t.id} className="p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono font-semibold text-[#0066B3] tabular-nums">
-                          {t.trackingCode}
-                        </span>
-                        <span className="text-[#DCE3EC]">·</span>
-                        <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
-                          {t.tenderTime}
+              {selectedDayTenders.map((t) => {
+                const canDirectDelete = Boolean(
+                  isAdmin || (canDeleteTender && isOwnRecord(t, currentUid))
+                );
+                const pendingReq = deleteRequests.find(
+                  (r) =>
+                    r.entityType === 'tender' &&
+                    r.entityId === t.id &&
+                    r.status === 'pending'
+                );
+                const isConfirming = confirmDeleteId === t.id;
+                const isDeleting = deletingId === t.id;
+
+                return (
+                  <div key={t.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono font-semibold text-[#0066B3] tabular-nums">
+                            {t.trackingCode}
+                          </span>
+                          <span className="text-[#DCE3EC]">·</span>
+                          <span className="font-mono font-semibold text-[#0B2239] tabular-nums">
+                            {t.tenderTime}
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-semibold text-[#0B2239] mt-1 leading-snug">
+                          {t.title}
+                        </h4>
+                        <p className="text-xs text-[#4E5D6C] mt-0.5">{t.authority}</p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-[#4E5D6C] flex flex-wrap items-center gap-x-2">
+                      <span>{STATUS_LABELS[t.status]}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {formatCurrency(t.estimatedAmount, t.currency)}
+                      </span>
+                      {t.ikn && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">İKN {t.ikn}</span>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Kayıt Yapan Kullanıcı, Tarih ve Saat */}
+                    <div className="text-[11px] text-[#4E5D6C] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-0.5">
+                      <UserIcon className="w-3.5 h-3.5 text-[#0066B3] shrink-0" />
+                      <span>
+                        Kayıt:{' '}
+                        <strong className="font-semibold text-[#0B2239]">
+                          {t.createdByName || t.createdByEmail || 'Sistem'}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {formatTurkishTimestamp(t.createdAt)}
+                      </span>
+                    </div>
+
+                    {pendingReq && (
+                      <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Silme onayı bekleniyor ({pendingReq.requestedByName})
                         </span>
                       </div>
-                      <h4 className="text-sm font-semibold text-[#0B2239] mt-1 leading-snug">
-                        {t.title}
-                      </h4>
-                      <p className="text-xs text-[#4E5D6C] mt-0.5">{t.authority}</p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectTender(t)}
+                        className="min-h-[40px] px-3 bg-[#0B2239] hover:bg-[#143252] text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
+                      >
+                        Detay Penceresi
+                      </button>
+                      <a
+                        href={`?detail=tender&id=${encodeURIComponent(t.id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="İhaleyi Yeni Sekmede Aç"
+                        title="İhaleyi Yeni Sekmede Aç"
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => onOpenTenderDay(t.id)}
+                        className="min-h-[40px] px-3 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-medium rounded-lg cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5 text-[#0066B3]" />
+                        <span>İhale Günü</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => downloadTenderICS(t, companyProfile?.companyName)}
+                        aria-label=".ics İndir"
+                        title=".ics Takvim Dosyası İndir"
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg cursor-pointer"
+                      >
+                        <CalendarPlus className="w-4 h-4" />
+                      </button>
+                      <a
+                        href={getGoogleCalendarUrl(t)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Google Takvim'e Ekle"
+                        title="Google Takvim'e Ekle"
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg"
+                      >
+                        <CalendarPlus className="w-4 h-4 opacity-0 hidden" />
+                        <span className="text-[11px] font-semibold px-1.5">GCal</span>
+                      </a>
+
+                      {canDirectDelete && onDeleteTender ? (
+                        isConfirming ? (
+                          <div className="flex flex-wrap items-center gap-1.5 w-full pt-1">
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={async () => {
+                                setDeletingId(t.id);
+                                setDeleteError(null);
+                                try {
+                                  await onDeleteTender(t);
+                                  setConfirmDeleteId(null);
+                                } catch (err) {
+                                  setDeleteError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'İhale kaydı silinemedi.'
+                                  );
+                                } finally {
+                                  setDeletingId(null);
+                                }
+                              }}
+                              className="min-h-[36px] px-3 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isDeleting ? 'Siliniyor…' : isAdmin ? 'Çöpe Taşı' : 'Evet, Sil'}
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={async () => {
+                                  setDeletingId(t.id);
+                                  setDeleteError(null);
+                                  try {
+                                    await onDeleteTender(t, { permanent: true });
+                                    setConfirmDeleteId(null);
+                                  } catch (err) {
+                                    setDeleteError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'İhale kaydı kalıcı silinemedi.'
+                                    );
+                                  } finally {
+                                    setDeletingId(null);
+                                  }
+                                }}
+                                className="min-h-[36px] px-3 bg-red-900 hover:bg-red-950 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                              >
+                                {isDeleting ? '…' : 'Kalıcı Sil'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[36px] px-2.5 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs rounded-lg cursor-pointer"
+                            >
+                              Vazgeç
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setConfirmDeleteId(t.id);
+                            }}
+                            aria-label="İhaleyi Sil"
+                            title="İhaleyi Geri Dönüşüm Kutusuna Taşı"
+                            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-red-200 hover:bg-red-50 text-red-700 rounded-lg cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
+                      ) : (
+                        onRequestDelete &&
+                        currentUid &&
+                        !pendingReq && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestDelete({
+                                entityType: 'tender',
+                                entityId: t.id,
+                                entityTitle: `${t.trackingCode} — ${t.title}`,
+                                entitySubtitle: `${t.authority} · ${formatTurkishDate(t.tenderDate)}`,
+                                parentTenderId: t.id,
+                                parentTenderCode: t.trackingCode,
+                              })
+                            }
+                            className="min-h-[40px] px-3 inline-flex items-center gap-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Silme Onayı İste</span>
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
-
-                  <div className="text-xs text-[#4E5D6C] flex flex-wrap items-center gap-x-2">
-                    <span>{STATUS_LABELS[t.status]}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      {formatCurrency(t.estimatedAmount, t.currency)}
-                    </span>
-                    {t.ikn && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">İKN {t.ikn}</span>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectTender(t)}
-                      className="min-h-[40px] px-3 bg-[#0B2239] hover:bg-[#143252] text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
-                    >
-                      Detay Penceresi
-                    </button>
-                    <a
-                      href={`?detail=tender&id=${encodeURIComponent(t.id)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="İhaleyi Yeni Sekmede Aç"
-                      title="İhaleyi Yeni Sekmede Aç"
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => onOpenTenderDay(t.id)}
-                      className="min-h-[40px] px-3 inline-flex items-center gap-1 border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#0B2239] text-xs font-medium rounded-lg cursor-pointer"
-                    >
-                      <Zap className="w-3.5 h-3.5 text-[#0066B3]" />
-                      <span>İhale Günü</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => downloadTenderICS(t, companyProfile?.companyName)}
-                      aria-label=".ics İndir"
-                      title=".ics Takvim Dosyası İndir"
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg cursor-pointer"
-                    >
-                      <CalendarPlus className="w-4 h-4" />
-                    </button>
-                    <a
-                      href={getGoogleCalendarUrl(t)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="Google Takvim'e Ekle"
-                      title="Google Takvim'e Ekle"
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-[#F3F6FA] text-[#4E5D6C] rounded-lg"
-                    >
-                      <CalendarPlus className="w-4 h-4 opacity-0 hidden" />
-                      <span className="text-[11px] font-semibold px-1.5">GCal</span>
-                    </a>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </aside>

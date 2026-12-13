@@ -44,6 +44,7 @@ import { trEquals } from '../lib/turkishSearch';
 
 interface AccountingRecurringAndGoalsSectionProps {
   currentUid: string;
+  isAdmin?: boolean;
   recurring: AccountingRecurring[];
   goals: AccountingGoal[];
   entries: AccountingEntry[];
@@ -74,6 +75,7 @@ export const AccountingRecurringAndGoalsSection: React.FC<
   AccountingRecurringAndGoalsSectionProps
 > = ({
   currentUid,
+  isAdmin = false,
   recurring,
   goals,
   entries,
@@ -312,7 +314,8 @@ export const AccountingRecurringAndGoalsSection: React.FC<
             {recurring.map((rec) => {
               const isOverdue = rec.isActive && rec.nextDueDate < todayStr;
               const canDeleteOwn =
-                canManageAccounting && (currentUid ? isOwnRecord(rec, currentUid) : true);
+                Boolean(isAdmin) ||
+                (canManageAccounting && (currentUid ? isOwnRecord(rec, currentUid) : true));
               return (
                 <div
                   key={rec.id}
@@ -508,7 +511,8 @@ export const AccountingRecurringAndGoalsSection: React.FC<
                     isExceeded: false,
                   };
                   const canDeleteOwn =
-                    canManageAccounting && (currentUid ? isOwnRecord(g, currentUid) : true);
+                    Boolean(isAdmin) ||
+                    (canManageAccounting && (currentUid ? isOwnRecord(g, currentUid) : true));
                   return (
                     <tr key={g.id} className="hover:bg-[#F3F6FA]/60">
                       <td className="py-3.5 px-4 font-bold text-[#0B2239]">{g.title}</td>
@@ -591,7 +595,8 @@ export const AccountingRecurringAndGoalsSection: React.FC<
                 isExceeded: false,
               };
               const canDeleteOwn =
-                canManageAccounting && (currentUid ? isOwnRecord(g, currentUid) : true);
+                Boolean(isAdmin) ||
+                (canManageAccounting && (currentUid ? isOwnRecord(g, currentUid) : true));
               return (
                 <div
                   key={g.id}

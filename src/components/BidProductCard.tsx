@@ -14,6 +14,7 @@ import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
 interface BidProductCardProps {
   product: BidProduct;
   currentUid?: string;
+  isAdmin?: boolean;
   canManage?: boolean;
   canManageAccounting?: boolean;
   onView?: (product: BidProduct) => void;
@@ -27,6 +28,7 @@ interface BidProductCardProps {
 export const BidProductCard: React.FC<BidProductCardProps> = ({
   product,
   currentUid = '',
+  isAdmin = false,
   canManage = true,
   canManageAccounting = false,
   onView,
@@ -36,7 +38,8 @@ export const BidProductCard: React.FC<BidProductCardProps> = ({
   onDuplicateForNewCompany,
   onCreateAccountingEntry,
 }) => {
-  const canDeleteOwn = canManage && (currentUid ? isOwnRecord(product, currentUid) : true);
+  const canDeleteOwn =
+    Boolean(isAdmin) || (canManage && (currentUid ? isOwnRecord(product, currentUid) : true));
 
   return (
     <article

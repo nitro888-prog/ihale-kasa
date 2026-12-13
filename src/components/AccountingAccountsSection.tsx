@@ -38,6 +38,7 @@ import {
 
 interface AccountingAccountsSectionProps {
   currentUid: string;
+  isAdmin?: boolean;
   accounts: AccountingAccount[];
   entries: AccountingEntry[];
   transfers: AccountingTransfer[];
@@ -72,6 +73,7 @@ function loadInitialAccountViewMode(): AccountViewMode {
 
 export const AccountingAccountsSection: React.FC<AccountingAccountsSectionProps> = ({
   currentUid,
+  isAdmin = false,
   accounts,
   entries,
   transfers,
@@ -404,7 +406,8 @@ export const AccountingAccountsSection: React.FC<AccountingAccountsSectionProps>
                 {computedBalances.map((bal) => {
                   const { account } = bal;
                   const canDeleteOwn =
-                    canManageAccounting && (currentUid ? isOwnRecord(account, currentUid) : true);
+                    Boolean(isAdmin) ||
+                    (canManageAccounting && (currentUid ? isOwnRecord(account, currentUid) : true));
                   return (
                     <tr key={account.id} className="hover:bg-[#F3F6FA]/60">
                       <td className="py-3.5 px-4 align-top">
@@ -502,7 +505,8 @@ export const AccountingAccountsSection: React.FC<AccountingAccountsSectionProps>
           {computedBalances.map((bal) => {
             const { account } = bal;
             const canDeleteOwn =
-              canManageAccounting && (currentUid ? isOwnRecord(account, currentUid) : true);
+              Boolean(isAdmin) ||
+              (canManageAccounting && (currentUid ? isOwnRecord(account, currentUid) : true));
             return (
               <div
                 key={account.id}
@@ -676,7 +680,8 @@ export const AccountingAccountsSection: React.FC<AccountingAccountsSectionProps>
               <tbody className="divide-y divide-[#DCE3EC]">
                 {transfers.map((tr) => {
                   const canDeleteOwn =
-                    canManageAccounting && (currentUid ? isOwnRecord(tr, currentUid) : true);
+                    Boolean(isAdmin) ||
+                    (canManageAccounting && (currentUid ? isOwnRecord(tr, currentUid) : true));
                   return (
                     <tr key={tr.id} className="hover:bg-[#F3F6FA]/50">
                       <td className="py-3 px-4 font-mono tabular-nums text-[#4E5D6C]">

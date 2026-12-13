@@ -5,8 +5,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { BellRing, Loader2, X, ArrowRight } from 'lucide-react';
-import { auth } from './lib/firebase';
+import { BellRing, Loader2, X, ArrowRight, AlertTriangle } from 'lucide-react';
+import {
+  auth,
+  FIRESTORE_PRICING_URL,
+  FIRESTORE_QUOTA_UPGRADE_URL,
+  isQuotaExceededError,
+  subscribeFirestoreQuotaExceeded,
+} from './lib/firebase';
 import {
   AccountingAccountInput,
   AccountingChequeInput,
@@ -16,8 +22,10 @@ import {
   AccountingRecurringInput,
   AccountingTransferInput,
   adjustAccountingGoalAmount,
+  approveDeleteRequest,
   BidProductInput,
   buildMemberIds,
+  BulkPurgeResult,
   createAccountingAccount,
   createAccountingCheque,
   createAccountingCompany,
@@ -26,6 +34,7 @@ import {
   createAccountingRecurring,
   createAccountingTransfer,
   createBidProduct,
+  createDeleteRequest,
   createProject,
   createProjectTransaction,
   createSalesQuote,
@@ -48,8 +57,11 @@ import {
   processAccountingRecurringPayment,
   ProjectInput,
   ProjectTransactionInput,
+  purgeAllTenders,
+  purgeEntireWorkspaceDatabase,
   reassignProjectManagers,
   reconcileAccountingAccount,
+  rejectDeleteRequest,
   SalesQuoteInput,
   saveTenderPricingSheet,
   subscribeAccountingAccounts,
@@ -64,6 +76,7 @@ import {
   subscribeCompanyProfile,
   subscribeCompanyVault,
   subscribeCurrentUserAuth,
+  subscribeDeleteRequests,
   subscribeProjects,
   subscribeProjectTransactions,
   subscribeRecycleBin,
@@ -94,6 +107,7 @@ import {
   updateSalesQuoteStatus,
   updateTender,
   updateTenderOutcome,
+  updateTenderStatus,
   updateUserAuthorization,
 } from './services/firestoreService';
 import {
@@ -133,6 +147,7 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   CompanyProfile,
   CompanyVaultDocument,
+  DeleteRequest,
   FULL_PERMISSIONS,
   getProjectManagers,
   hasAccountingAccess,
@@ -177,6 +192,10 @@ import { TeamDirectoryView } from './components/TeamDirectoryView';
 import { TenderFormModal } from './components/TenderFormModal';
 import { TenderOutcomeModal } from './components/TenderOutcomeModal';
 import { AuditLogModal } from './components/AuditLogModal';
+import {
+  DeleteRequestModal,
+  DeleteRequestTarget,
+} from './components/DeleteRequestModal';
 import { SalesQuoteFormModal } from './components/SalesQuoteFormModal';
 import { SalesQuoteDetailModal } from './components/SalesQuoteDetailModal';
 import { BidProductFormModal, BidProductPrefill } from './components/BidProductFormModal';
@@ -214,16 +233,11 @@ function formatAuthCheckError(err: unknown): { message: string; isQuotaError: bo
     rawMsg = String(err || '');
   }
 
-  if (
-    rawMsg.includes('Quota exceeded') ||
-    rawMsg.includes('Quota limit exceeded') ||
-    rawMsg.includes('Free daily read units') ||
-    rawMsg.includes('RESOURCE_EXHAUSTED')
-  ) {
+  if (isQuotaExceededError(err) || isQuotaExceededError(rawMsg)) {
     return {
       isQuotaError: true,
       message:
-        'Firestore ücretsiz katman (Spark) günlük okuma kotası dolduğu için yetki kaydı şu anda doğrulanamıyor. Kota ertesi gün otomatik sıfırlanır veya Firebase konsolundan veritabanı planı yükseltilerek erişim hemen açılabilir.',
+        'Firestore ücretsiz katman (Spark) günlük okuma/yazma kotası dolduğu için işlem şu anda tamamlanamıyor. Kota ertesi gün (Pasifik saatiyle gece yarısı) otomatik sıfırlanır veya Firebase konsolundan veritabanı durumu kontrol edilebilir.',
     };
   }
 
@@ -272,6 +286,7 @@ export default function App() {
   const [accountingGoals, setAccountingGoals] = useState<AccountingGoal[]>([]);
   const [companyVault, setCompanyVault] = useState<CompanyVaultDocument[]>([]);
   const [recycleBinItems, setRecycleBinItems] = useState<RecycleBinItem[]>([]);
+  const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>([]);
   const [companyProfile, setCompanyProfile] = useState<CompanyProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [workspaceUsers, setWorkspaceUsers] = useState<UserAuthorization[]>([]);
@@ -279,9 +294,7 @@ export default function App() {
   const [workspaceAuditLogs, setWorkspaceAuditLogs] = useState<AuditLogEntry[]>([]);
   const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberSummary[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
-
-  const lastSyncedMembersKeyRef = useRef<string>('');
-  const lastSyncedDirectoryKeyRef = useRef<string>('');
+  const [quotaExceededMessage, setQuotaExceededMessage] = useState<string | null>(null);
 
   // Morning Browser Notifications & In-App Alert Banner
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>({
@@ -337,6 +350,8 @@ export default function App() {
   const [pricingTargetTenderId, setPricingTargetTenderId] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [deleteRequestTarget, setDeleteRequestTarget] =
+    useState<DeleteRequestTarget | null>(null);
   const [outcomeModalState, setOutcomeModalState] = useState<{
     open: boolean;
     tender: Tender | null;
@@ -347,6 +362,9 @@ export default function App() {
   // Register notification service worker once on mount
   useEffect(() => {
     registerNotificationServiceWorker();
+    return subscribeFirestoreQuotaExceeded(({ message }) => {
+      setQuotaExceededMessage(message || 'Firestore günlük ücretsiz kota limiti aşıldı.');
+    });
   }, []);
 
   // Firebase Auth listener
@@ -373,6 +391,7 @@ export default function App() {
         setQuickPayEntry(null);
         setCompanyVault([]);
         setRecycleBinItems([]);
+        setDeleteRequests([]);
         setCompanyProfile(null);
         setWorkspaceUsers([]);
         setUserInvites([]);
@@ -380,8 +399,6 @@ export default function App() {
         setWorkspaceMembers([]);
         setMorningAlerts([]);
         setDataLoading(false);
-        lastSyncedMembersKeyRef.current = '';
-        lastSyncedDirectoryKeyRef.current = '';
       } else {
         setUserAuthLoading(true);
         setNotificationPrefs(loadNotificationPrefs(firebaseUser.uid));
@@ -447,27 +464,31 @@ export default function App() {
 
   const isActiveAuthorized = Boolean(userAuth && userAuth.status === 'active');
 
+  const isAdmin = useMemo(() => {
+    return Boolean(isActiveAuthorized && (isBootstrapAdmin || userAuth?.role === 'admin'));
+  }, [isActiveAuthorized, isBootstrapAdmin, userAuth?.role]);
+
   const permissions: UserPermissions = useMemo(() => {
     if (!userAuth || userAuth.status !== 'active') return ZERO_PERMISSIONS;
-    if (userAuth.role === 'admin') return FULL_PERMISSIONS;
+    if (isAdmin) return FULL_PERMISSIONS;
     return userAuth.permissions || ZERO_PERMISSIONS;
-  }, [userAuth]);
+  }, [userAuth, isAdmin]);
 
   const canViewProjects = useMemo(
-    () => Boolean(isActiveAuthorized && hasProjectsAccess(permissions, userAuth?.role)),
-    [isActiveAuthorized, permissions, userAuth?.role]
+    () => Boolean(isActiveAuthorized && (isAdmin || hasProjectsAccess(permissions, userAuth?.role))),
+    [isActiveAuthorized, isAdmin, permissions, userAuth?.role]
   );
 
   // Redirect away from admin-only or permission-gated views if role/permissions change
   useEffect(() => {
-    if (activeView === 'users' && userAuth && userAuth.role !== 'admin') {
+    if (activeView === 'users' && userAuth && !isAdmin) {
       setActiveView('home');
     }
     if (activeView === 'projects' && userAuth && !canViewProjects) {
       setActiveView('home');
       setDetailProjectId(null);
     }
-  }, [activeView, userAuth, canViewProjects]);
+  }, [activeView, userAuth, isAdmin, canViewProjects]);
 
   // Workspace data subscriptions (only when status === 'active')
   useEffect(() => {
@@ -544,6 +565,11 @@ export default function App() {
       workspaceOwnerId,
       setRecycleBinItems
     );
+    const unsubDeleteRequests = subscribeDeleteRequests(
+      user.uid,
+      workspaceOwnerId,
+      setDeleteRequests
+    );
     const unsubProfile = subscribeCompanyProfile(workspaceOwnerId, (prof) => {
       setCompanyProfile(prof);
       setProfileLoaded(true);
@@ -561,7 +587,7 @@ export default function App() {
 
     let unsubUsers = () => {};
     let unsubInvites = () => {};
-    if (userAuth?.role === 'admin') {
+    if (isAdmin) {
       unsubUsers = subscribeAllUsers(user.uid, isBootstrapAdmin, setWorkspaceUsers);
       unsubInvites = subscribeUserInvites(user.uid, isBootstrapAdmin, setUserInvites);
     } else {
@@ -588,6 +614,7 @@ export default function App() {
       unsubAccountingGoals();
       unsubVault();
       unsubRecycleBin();
+      unsubDeleteRequests();
       unsubProfile();
       unsubAuditLogs();
       unsubWorkspaceMembers();
@@ -599,7 +626,7 @@ export default function App() {
     user?.uid,
     isActiveAuthorized,
     workspaceOwnerId,
-    userAuth?.role,
+    isAdmin,
     isBootstrapAdmin,
   ]);
 
@@ -640,7 +667,7 @@ export default function App() {
   }, [workspaceOwnerId, workspaceUsers, companyProfile?.memberIds]);
 
   const handleSyncWorkspace = useCallback(async (): Promise<number> => {
-    if (!workspaceOwnerId || userAuth?.role !== 'admin') return 0;
+    if (!workspaceOwnerId || !isAdmin) return 0;
     const activeUids = workspaceUsers
       .filter(
         (u) =>
@@ -648,99 +675,15 @@ export default function App() {
           (u.workspaceOwnerId === workspaceOwnerId || u.uid === workspaceOwnerId)
       )
       .map((u) => u.uid);
-    return syncWorkspaceMemberIds(workspaceOwnerId, activeUids);
-  }, [workspaceOwnerId, userAuth?.role, workspaceUsers]);
-
-  // Automatically sync memberIds ONLY when membership actually drifts (never on every page reload)
-  useEffect(() => {
-    if (
-      !isActiveAuthorized ||
-      userAuth?.role !== 'admin' ||
-      !workspaceOwnerId ||
-      dataLoading ||
-      !profileLoaded
-    ) {
-      return;
-    }
-    const activeUids = Array.from(
-      new Set(
-        workspaceUsers
-          .filter(
-            (u) =>
-              u.status === 'active' &&
-              (u.workspaceOwnerId === workspaceOwnerId || u.uid === workspaceOwnerId)
-          )
-          .map((u) => u.uid)
-          .concat(workspaceOwnerId)
-      )
-    ).sort();
-
-    if (activeUids.length === 0) return;
-
-    // Skip sync if companyProfile already records the exact same active member list
-    const profileMembers = Array.from(new Set(companyProfile?.memberIds || [])).sort();
-    const alreadySynced =
-      companyProfile !== null &&
-      profileMembers.length === activeUids.length &&
-      profileMembers.every((uid, idx) => uid === activeUids[idx]);
-    if (alreadySynced) return;
-
-    // If no company profile exists yet and no shared team members beyond admin exist, no sync needed
-    if (companyProfile === null && activeUids.length <= 1) return;
-
-    const key = `${workspaceOwnerId}:${activeUids.join(',')}`;
-    if (lastSyncedMembersKeyRef.current === key) return;
-    lastSyncedMembersKeyRef.current = key;
-
-    syncWorkspaceMemberIds(workspaceOwnerId, activeUids).catch(() => {
-      // Allow retry if sync failed
-      lastSyncedMembersKeyRef.current = '';
-    });
-  }, [
-    isActiveAuthorized,
-    userAuth?.role,
-    workspaceOwnerId,
-    workspaceUsers,
-    dataLoading,
-    profileLoaded,
-    companyProfile,
-  ]);
-
-  // Keep non-PII /workspaceMembers directory synced for team view when admin updates users
-  useEffect(() => {
-    if (
-      !isActiveAuthorized ||
-      userAuth?.role !== 'admin' ||
-      !workspaceOwnerId ||
-      dataLoading ||
-      workspaceUsers.length === 0
-    ) {
-      return;
-    }
-    const signature = workspaceUsers
-      .filter(
-        (u) => u.workspaceOwnerId === workspaceOwnerId || u.uid === workspaceOwnerId
-      )
-      .map((u) => `${u.uid}:${u.displayName}:${u.department}:${u.role}:${u.status}`)
-      .sort()
-      .join('|');
-    const dirKey = `${workspaceOwnerId}::${signature}::${activeMemberIds.join(',')}`;
-    if (!signature || lastSyncedDirectoryKeyRef.current === dirKey) return;
-    lastSyncedDirectoryKeyRef.current = dirKey;
-
-    syncAllWorkspaceMembersDirectory(workspaceOwnerId, workspaceUsers, activeMemberIds).catch(
-      () => {
-        lastSyncedDirectoryKeyRef.current = '';
-      }
+    const updatedCount = await syncWorkspaceMemberIds(workspaceOwnerId, activeUids);
+    const dirUpdated = await syncAllWorkspaceMembersDirectory(
+      workspaceOwnerId,
+      workspaceUsers,
+      activeMemberIds,
+      workspaceMembers
     );
-  }, [
-    isActiveAuthorized,
-    userAuth?.role,
-    workspaceOwnerId,
-    workspaceUsers,
-    activeMemberIds,
-    dataLoading,
-  ]);
+    return updatedCount + dirUpdated;
+  }, [workspaceOwnerId, isAdmin, workspaceUsers, activeMemberIds, workspaceMembers]);
 
   // Support opening Tender, Product or Accounting detail directly in a new tab/window via ?detail=tender|product|accounting&id=...
   useEffect(() => {
@@ -941,10 +884,13 @@ export default function App() {
   ).length;
   const activeTeamCount = workspaceMembers.filter((m) => m.status === 'active').length;
   const pendingUsersCount = workspaceUsers.filter((u) => u.status === 'pending').length;
+  const pendingDeleteRequestsCount = deleteRequests.filter(
+    (r) => r.status === 'pending'
+  ).length;
 
-  const canManageAccounting = hasAccountingAccess(permissions, userAuth.role);
-  const canManageQuotes = hasQuotesAccess(permissions, userAuth.role);
-  const canManagePricing = hasPricingAccess(permissions, userAuth.role);
+  const canManageAccounting = isAdmin || hasAccountingAccess(permissions, userAuth.role);
+  const canManageQuotes = isAdmin || hasQuotesAccess(permissions, userAuth.role);
+  const canManagePricing = isAdmin || hasPricingAccess(permissions, userAuth.role);
 
   const selectedDetailTender =
     tenders.find((t) => t.id === detailTenderId) || null;
@@ -970,14 +916,14 @@ export default function App() {
   };
 
   const handleOpenNewTender = (initialDate?: string) => {
-    if (!permissions.canCreateTender) return;
+    if (!isAdmin && !permissions.canCreateTender) return;
     setEditingTender(null);
     setFormInitialDate(initialDate);
     setFormOpen(true);
   };
 
   const handleOpenEditTender = (tender: Tender) => {
-    if (!permissions.canEditTender) return;
+    if (!isAdmin && !permissions.canEditTender) return;
     setEditingTender(tender);
     setFormInitialDate(undefined);
     setFormOpen(true);
@@ -985,17 +931,17 @@ export default function App() {
 
   const handleSaveTender = async (data: TenderInput) => {
     if (editingTender) {
-      if (!permissions.canEditTender) return;
+      if (!isAdmin && !permissions.canEditTender) return;
       await updateTender(editingTender.id, data, {
         currentUid: user.uid,
         workspaceOwnerId,
-        canSyncProducts: permissions.canManageProducts,
+        canSyncProducts: isAdmin || permissions.canManageProducts,
         actor,
         previousTender: editingTender,
         memberIds: activeMemberIds,
       });
     } else {
-      if (!permissions.canCreateTender) return;
+      if (!isAdmin && !permissions.canCreateTender) return;
       const createdId = await createTender(
         workspaceOwnerId,
         data,
@@ -1007,7 +953,7 @@ export default function App() {
   };
 
   const handleOpenOutcomeModal = (tender: Tender, presetStatus?: TenderStatus) => {
-    if (!permissions.canEditTender) return;
+    if (!isAdmin && !permissions.canEditTender) return;
     setOutcomeModalState({
       open: true,
       tender,
@@ -1019,7 +965,7 @@ export default function App() {
     tender: Tender,
     outcome: TenderOutcomeInput
   ) => {
-    if (!permissions.canEditTender) return;
+    if (!isAdmin && !permissions.canEditTender) return;
     await updateTenderOutcome(tender.id, workspaceOwnerId, outcome, {
       actor,
       previousTender: tender,
@@ -1028,7 +974,7 @@ export default function App() {
   };
 
   const handleQuickOutcome = async (tender: Tender, status: TenderStatus) => {
-    if (!permissions.canEditTender) return;
+    if (!isAdmin && !permissions.canEditTender) return;
     if (status === 'kaybedildi') {
       handleOpenOutcomeModal(tender, 'kaybedildi');
       return;
@@ -1046,6 +992,16 @@ export default function App() {
         memberIds: activeMemberIds,
       }
     );
+  };
+
+  const handleQuickTenderStatus = async (tender: Tender, status: TenderStatus) => {
+    if (!isAdmin && !permissions.canEditTender) return;
+    await updateTenderStatus(tender.id, status, {
+      workspaceOwnerId,
+      previousTender: tender,
+      actor,
+      memberIds: activeMemberIds,
+    });
   };
 
   const handleOpenTenderDay = (tenderId?: string) => {
@@ -1076,7 +1032,7 @@ export default function App() {
     defaultTenderId = '',
     prefill: BidProductPrefill | null = null
   ) => {
-    if (!permissions.canManageProducts) return;
+    if (!isAdmin && !permissions.canManageProducts) return;
     setEditingProduct(null);
     setProductDefaultTenderId(defaultTenderId);
     setProductPrefill(prefill);
@@ -1084,7 +1040,7 @@ export default function App() {
   };
 
   const handleOpenEditProduct = (product: BidProduct) => {
-    if (!permissions.canManageProducts) return;
+    if (!isAdmin && !permissions.canManageProducts) return;
     setEditingProduct(product);
     setProductDefaultTenderId(product.tenderId || '');
     setProductPrefill(null);
@@ -1092,7 +1048,7 @@ export default function App() {
   };
 
   const handleSaveProduct = async (data: BidProductInput) => {
-    if (!permissions.canManageProducts) return;
+    if (!isAdmin && !permissions.canManageProducts) return;
     if (editingProduct) {
       await updateBidProduct(editingProduct.id, data);
     } else {
@@ -1101,15 +1057,16 @@ export default function App() {
   };
 
   const handleDeleteProduct = async (product: BidProduct) => {
-    if (!permissions.canManageProducts) return;
+    if (!permissions.canManageProducts && !isAdmin) return;
     await deleteBidProduct(user.uid, workspaceOwnerId, product, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
   const handleDuplicateProductForNewCompany = (product: BidProduct) => {
-    if (!permissions.canManageProducts) return;
+    if (!isAdmin && !permissions.canManageProducts) return;
     handleOpenNewProduct(product.tenderId || '', {
       tenderId: product.tenderId || '',
       materialName: product.materialName,
@@ -1143,10 +1100,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingCompany = async (company: AccountingCompany) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingCompany(user.uid, workspaceOwnerId, company, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1259,10 +1217,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingEntry = async (entry: AccountingEntry) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingEntry(user.uid, workspaceOwnerId, entry, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1373,10 +1332,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingCheque = async (cheque: AccountingCheque) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingCheque(user.uid, workspaceOwnerId, cheque, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1427,10 +1387,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingAccount = async (account: AccountingAccount) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingAccount(user.uid, workspaceOwnerId, account, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1440,10 +1401,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingTransfer = async (transfer: AccountingTransfer) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingTransfer(user.uid, workspaceOwnerId, transfer, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1472,10 +1434,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingRecurring = async (rec: AccountingRecurring) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingRecurring(user.uid, workspaceOwnerId, rec, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1500,10 +1463,11 @@ export default function App() {
   };
 
   const handleDeleteAccountingGoal = async (goal: AccountingGoal) => {
-    if (!canManageAccounting) return;
+    if (!canManageAccounting && !isAdmin) return;
     await deleteAccountingGoal(user.uid, workspaceOwnerId, goal, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1905,10 +1869,11 @@ export default function App() {
   };
 
   const handleDeleteQuote = async (quote: SalesQuote) => {
-    if (!canManageQuotes) return;
+    if (!canManageQuotes && !isAdmin) return;
     await deleteSalesQuote(user.uid, workspaceOwnerId, quote, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -1952,7 +1917,7 @@ export default function App() {
   };
 
   const handleOpenEditProject = (project: Project) => {
-    if (!canViewProjects || !isProjectManager(project, user.uid)) return;
+    if (!canViewProjects || (!isAdmin && !isProjectManager(project, user.uid))) return;
     setEditingProject(project);
     setProjectDefaultTenderId(project.tenderId || '');
     setProjectDefaultQuoteId(project.quoteId || '');
@@ -1964,9 +1929,9 @@ export default function App() {
     options?: { grantProjectViewToManagers?: UserAuthorization[] }
   ) => {
     if (!canViewProjects) return;
-    const isCurrentAdmin = userAuth?.role === 'admin';
+    const isCurrentAdmin = isAdmin;
     if (editingProject) {
-      if (!isProjectManager(editingProject, user.uid)) {
+      if (!isCurrentAdmin && !isProjectManager(editingProject, user.uid)) {
         throw new Error('Bu projeyi yalnızca atanmış proje yöneticisi düzenleyebilir.');
       }
       const existingManagerUids = getProjectManagers(editingProject).map((m) => m.uid);
@@ -2037,7 +2002,7 @@ export default function App() {
       if (
         options?.grantProjectViewToManagers &&
         options.grantProjectViewToManagers.length > 0 &&
-        userAuth.role === 'admin'
+        isAdmin
       ) {
         const adminUids = getActiveAdminUids();
         for (const target of options.grantProjectViewToManagers) {
@@ -2076,7 +2041,7 @@ export default function App() {
     if (!user.emailVerified) {
       throw new Error('Yönetici atama işlemi için e-posta adresinizin doğrulanmış olması gerekir.');
     }
-    if (userAuth.status !== 'active' || userAuth.role !== 'admin') {
+    if (userAuth.status !== 'active' || !isAdmin) {
       throw new Error('Proje yöneticisi atama yetkisi yalnızca aktif sistem yöneticilerine aittir.');
     }
     if (nextManagers.length === 0) {
@@ -2135,10 +2100,11 @@ export default function App() {
   };
 
   const handleDeleteProject = async (project: Project) => {
-    if (!canViewProjects || !isProjectManager(project, user.uid)) return;
+    if (!isAdmin && (!canViewProjects || !isProjectManager(project, user.uid))) return;
     await deleteProject(user.uid, workspaceOwnerId, project, {
       actor,
       memberIds: activeMemberIds,
+      isAdmin,
     });
   };
 
@@ -2148,7 +2114,7 @@ export default function App() {
   ) => {
     if (!canViewProjects) return;
     const targetProject = projects.find((p) => p.id === projectId);
-    if (!targetProject || !isProjectManager(targetProject, user.uid)) return;
+    if (!targetProject || (!isAdmin && !isProjectManager(targetProject, user.uid))) return;
     setEditingProjectTx(null);
     setProjectTxPrefill({ projectId, txType });
     setProjectTxModalOpen(true);
@@ -2157,7 +2123,7 @@ export default function App() {
   const handleOpenEditProjectTx = (tx: ProjectTransaction) => {
     if (!canViewProjects) return;
     const targetProject = projects.find((p) => p.id === tx.projectId);
-    if (!targetProject || !isProjectManager(targetProject, user.uid)) return;
+    if (!targetProject || (!isAdmin && !isProjectManager(targetProject, user.uid))) return;
     setEditingProjectTx(tx);
     setProjectTxPrefill(null);
     setProjectTxModalOpen(true);
@@ -2169,7 +2135,7 @@ export default function App() {
   ) => {
     if (!canViewProjects) return;
     const targetProject = projects.find((p) => p.id === data.projectId);
-    if (!targetProject || !isProjectManager(targetProject, user.uid)) {
+    if (!targetProject || (!isAdmin && !isProjectManager(targetProject, user.uid))) {
       throw new Error(
         'Bu projenin fatura ve gider kayıtlarını yalnızca atanmış proje yöneticisi yönetebilir.'
       );
@@ -2229,7 +2195,7 @@ export default function App() {
   const handleMarkProjectTxPaid = async (tx: ProjectTransaction) => {
     if (!canViewProjects) return;
     const targetProject = projects.find((p) => p.id === tx.projectId);
-    if (!targetProject || !isProjectManager(targetProject, user.uid)) return;
+    if (!targetProject || (!isAdmin && !isProjectManager(targetProject, user.uid))) return;
     await updateProjectTransactionPayment(
       tx.id,
       'odendi',
@@ -2242,9 +2208,130 @@ export default function App() {
     project: Project,
     tx: ProjectTransaction
   ) => {
-    if (!canViewProjects || !isProjectManager(project, user.uid)) return;
+    if (!isAdmin && (!canViewProjects || !isProjectManager(project, user.uid))) return;
     await deleteProjectTransaction(user.uid, workspaceOwnerId, project, tx, {
       actor,
+      memberIds: activeMemberIds,
+      isAdmin,
+    });
+  };
+
+  const handleDeleteTender = async (
+    tender: Tender,
+    options?: { permanent?: boolean }
+  ) => {
+    if (!isAdmin && !permissions.canDeleteTender) return;
+    await deleteTender(user.uid, workspaceOwnerId, tender, {
+      canManageProducts: isAdmin || permissions.canManageProducts,
+      actor,
+      memberIds: activeMemberIds,
+      isAdmin,
+      permanent: options?.permanent,
+    });
+    if (detailTenderId === tender.id) setDetailTenderId(null);
+    if (tenderDayTargetId === tender.id) setTenderDayTargetId(null);
+    if (pricingTargetTenderId === tender.id) setPricingTargetTenderId(null);
+    setMorningAlerts((prev) => prev.filter((item) => item.id !== tender.id));
+  };
+
+  const handlePurgeAllTenders = async (
+    onProgress?: (msg: string) => void
+  ): Promise<BulkPurgeResult> => {
+    if (!isAdmin) {
+      throw new Error('Bu işlem yalnızca sistem yöneticisi tarafından yapılabilir.');
+    }
+    const res = await purgeAllTenders({
+      currentUid: user.uid,
+      workspaceOwnerId,
+      knownTenders: tenders,
+      isAdmin: true,
+      includeTrashTenders: true,
+      onProgress,
+    });
+    setDetailTenderId(null);
+    setTenderDayTargetId(null);
+    setPricingTargetTenderId(null);
+    setMorningAlerts([]);
+    return res;
+  };
+
+  const handlePurgeEntireDatabase = async (
+    onProgress?: (msg: string) => void
+  ): Promise<BulkPurgeResult> => {
+    if (!isAdmin) {
+      throw new Error('Bu işlem yalnızca sistem yöneticisi tarafından yapılabilir.');
+    }
+    const res = await purgeEntireWorkspaceDatabase({
+      currentUid: user.uid,
+      workspaceOwnerId,
+      knownTenders: tenders,
+      isAdmin: true,
+      onProgress,
+    });
+    setDetailTenderId(null);
+    setDetailProductId(null);
+    setDetailQuoteId(null);
+    setDetailProjectId(null);
+    setDetailAccountingEntryId(null);
+    setDetailAccountingChequeId(null);
+    setTenderDayTargetId(null);
+    setPricingTargetTenderId(null);
+    setMorningAlerts([]);
+    return res;
+  };
+
+  const handleSubmitDeleteRequest = async (
+    target: DeleteRequestTarget,
+    reason: string
+  ) => {
+    await createDeleteRequest({
+      workspaceOwnerId,
+      entityType: target.entityType,
+      entityId: target.entityId,
+      parentTenderId: target.parentTenderId,
+      parentTenderCode: target.parentTenderCode,
+      entityTitle: target.entityTitle,
+      entitySubtitle: target.entitySubtitle,
+      reason,
+      actor,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleApproveDeleteRequest = async (
+    req: DeleteRequest,
+    reviewNote = ''
+  ) => {
+    if (!isAdmin) return;
+    await approveDeleteRequest({
+      currentUid: user.uid,
+      workspaceOwnerId,
+      request: req,
+      targetTender:
+        req.entityType === 'tender'
+          ? tenders.find((t) => t.id === req.entityId) || null
+          : null,
+      targetVaultDoc:
+        req.entityType === 'company_vault'
+          ? companyVault.find((v) => v.id === req.entityId) || null
+          : null,
+      actor,
+      canManageProducts: permissions.canManageProducts,
+      reviewNote,
+      memberIds: activeMemberIds,
+    });
+  };
+
+  const handleRejectDeleteRequest = async (
+    req: DeleteRequest,
+    reviewNote = ''
+  ) => {
+    if (!isAdmin) return;
+    await rejectDeleteRequest({
+      workspaceOwnerId,
+      request: req,
+      actor,
+      reviewNote,
       memberIds: activeMemberIds,
     });
   };
@@ -2281,6 +2368,7 @@ export default function App() {
       userAuth={userAuth}
       permissions={permissions}
       pendingUsersCount={pendingUsersCount}
+      pendingDeleteRequestsCount={isAdmin ? pendingDeleteRequestsCount : 0}
       trashCount={recycleBinItems.length}
       companyProfile={companyProfile}
       activeView={activeView}
@@ -2289,6 +2377,52 @@ export default function App() {
       onSignOut={() => signOut(auth)}
       todayTendersCount={todayTendersCount}
     >
+      {quotaExceededMessage && (
+        <div
+          role="alert"
+          className="mb-6 bg-red-50 border border-red-200 border-l-4 border-l-red-600 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1 text-xs text-red-900">
+              <div className="font-display text-sm font-bold text-red-950">
+                Firestore Günlük Ücretsiz Yazma/Okuma Kotası Doldu
+              </div>
+              <p className="leading-relaxed">
+                Veritabanınızın ücretsiz katman günlük işlem limiti aşıldığı için yeni kayıt veya güncelleme işlemleri geçici olarak reddediliyor. Kota ertesi gün (Pasifik saatiyle gece yarısı) otomatik olarak sıfırlanır.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-4">
+                <a
+                  href={FIRESTORE_QUOTA_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#0066B3] underline hover:text-[#00508E]"
+                >
+                  Firebase Veritabanı Konsolunu Aç →
+                </a>
+                <a
+                  href={FIRESTORE_PRICING_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-red-800 underline hover:text-red-950"
+                >
+                  Kota ve Spark Plan Detayları
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setQuotaExceededMessage(null)}
+            aria-label="Kota Uyarısını Kapat"
+            className="self-start lg:self-center min-h-[36px] min-w-[36px] inline-flex items-center justify-center border border-red-200 bg-white hover:bg-red-100 text-red-800 rounded-lg cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {morningAlerts.length > 0 && activeView !== 'home' && (
         <div
           role="alert"
@@ -2388,8 +2522,8 @@ export default function App() {
               onOpenVault={() => setActiveView('vault')}
               onOpenOutcomeModal={handleOpenOutcomeModal}
               onQuickOutcome={handleQuickOutcome}
-              canCreateTender={permissions.canCreateTender}
-              canEditTender={permissions.canEditTender}
+              canCreateTender={isAdmin || permissions.canCreateTender}
+              canEditTender={isAdmin || permissions.canEditTender}
               onLoadSampleData={() =>
                 loadSampleTenderScenario(
                   workspaceOwnerId,
@@ -2405,10 +2539,16 @@ export default function App() {
             <CalendarView
               tenders={tenders}
               companyProfile={companyProfile}
-              canCreateTender={permissions.canCreateTender}
+              canCreateTender={isAdmin || permissions.canCreateTender}
+              currentUid={user.uid}
+              isAdmin={isAdmin}
+              canDeleteTender={isAdmin || permissions.canDeleteTender}
+              deleteRequests={deleteRequests}
               onSelectTender={(t) => setDetailTenderId(t.id)}
               onNewTenderOnDate={(dateStr) => handleOpenNewTender(dateStr)}
               onOpenTenderDay={handleOpenTenderDay}
+              onDeleteTender={handleDeleteTender}
+              onRequestDelete={(target) => setDeleteRequestTarget(target)}
             />
           )}
 
@@ -2421,10 +2561,13 @@ export default function App() {
               tenders={tenders}
               companyVault={companyVault}
               initialTenderId={tenderDayTargetId}
-              canEditTender={permissions.canEditTender}
-              canManageVault={permissions.canManageVault}
+              canEditTender={isAdmin || permissions.canEditTender}
+              canManageVault={isAdmin || permissions.canManageVault}
+              isAdmin={isAdmin}
+              deleteRequests={deleteRequests}
               onPreview={setPreviewTarget}
               onSelectTenderDetail={(t) => setDetailTenderId(t.id)}
+              onRequestDelete={(target) => setDeleteRequestTarget(target)}
             />
           )}
 
@@ -2432,10 +2575,22 @@ export default function App() {
             <TendersListView
               tenders={tenders}
               companyProfile={companyProfile}
-              canCreateTender={permissions.canCreateTender}
-              canEditTender={permissions.canEditTender}
+              currentUid={user.uid}
+              isAdmin={isAdmin}
+              canCreateTender={isAdmin || permissions.canCreateTender}
+              canEditTender={isAdmin || permissions.canEditTender}
+              canDeleteTender={isAdmin || permissions.canDeleteTender}
+              deleteRequests={deleteRequests}
+              pendingDeleteRequestsCount={isAdmin ? pendingDeleteRequestsCount : 0}
+              onOpenDeleteRequests={() => setActiveView('trash')}
               onNewTender={() => handleOpenNewTender()}
               onSelectTender={(t) => setDetailTenderId(t.id)}
+              onEditTender={handleOpenEditTender}
+              onQuickStatusChange={handleQuickTenderStatus}
+              onDeleteTender={handleDeleteTender}
+              onPurgeAllTenders={isAdmin ? handlePurgeAllTenders : undefined}
+              onPurgeEntireDatabase={isAdmin ? handlePurgeEntireDatabase : undefined}
+              onRequestDelete={(target) => setDeleteRequestTarget(target)}
               onOpenTenderDay={handleOpenTenderDay}
               onOpenOutcomeModal={handleOpenOutcomeModal}
               onOpenAuditLogs={() => setAuditModalOpen(true)}
@@ -2476,6 +2631,7 @@ export default function App() {
           {activeView === 'projects' && canViewProjects && (
             <ProjectsView
               currentUid={user.uid}
+              isAdmin={isAdmin}
               projects={projects}
               transactions={projectTransactions}
               tenders={tenders}
@@ -2497,6 +2653,7 @@ export default function App() {
           {activeView === 'products' && (
             <BidProductsView
               currentUid={user.uid}
+              isAdmin={isAdmin}
               products={bidProducts}
               tenders={tenders}
               canManageProducts={permissions.canManageProducts}
@@ -2514,6 +2671,7 @@ export default function App() {
           {activeView === 'accounting' && (
             <AccountingView
               currentUid={user.uid}
+              isAdmin={isAdmin}
               companyName={companyProfile?.companyName}
               ownTaxNumber={companyProfile?.taxNumber}
               accounts={accountingAccounts}
@@ -2571,7 +2729,10 @@ export default function App() {
               tenders={tenders}
               companyVault={companyVault}
               canManageVault={permissions.canManageVault}
+              isAdmin={isAdmin}
+              deleteRequests={deleteRequests}
               onPreview={setPreviewTarget}
+              onRequestDelete={(target) => setDeleteRequestTarget(target)}
             />
           )}
 
@@ -2583,6 +2744,10 @@ export default function App() {
               memberIds={activeMemberIds}
               items={recycleBinItems}
               tenders={tenders}
+              isAdmin={isAdmin}
+              deleteRequests={deleteRequests}
+              onApproveDeleteRequest={handleApproveDeleteRequest}
+              onRejectDeleteRequest={handleRejectDeleteRequest}
               onPreview={setPreviewTarget}
             />
           )}
@@ -2607,14 +2772,31 @@ export default function App() {
 
           {activeView === 'team' && (
             <TeamDirectoryView
-              members={workspaceMembers}
+              members={
+                workspaceMembers.length > 0 || !isAdmin
+                  ? workspaceMembers
+                  : workspaceUsers
+                      .filter(
+                        (u) =>
+                          u.workspaceOwnerId === workspaceOwnerId ||
+                          u.uid === workspaceOwnerId
+                      )
+                      .map((u) => ({
+                        uid: u.uid,
+                        ownerId: workspaceOwnerId,
+                        displayName: u.displayName || 'Kullanıcı',
+                        department: u.department || '',
+                        role: u.role,
+                        status: u.status,
+                      }))
+              }
               currentUid={user.uid}
-              isAdmin={userAuth.role === 'admin'}
+              isAdmin={isAdmin}
               onOpenUsersAdmin={() => setActiveView('users')}
             />
           )}
 
-          {activeView === 'users' && userAuth.role === 'admin' && (
+          {activeView === 'users' && isAdmin && (
             <UserManagementView
               currentUser={userAuth}
               workspaceOwnerId={workspaceOwnerId}
@@ -2706,6 +2888,9 @@ export default function App() {
         bidProducts={bidProducts}
         canManageAccounting={canManageAccounting}
         canViewProjects={canViewProjects}
+        isAdmin={isAdmin}
+        deleteRequests={deleteRequests}
+        onRequestDelete={(target) => setDeleteRequestTarget(target)}
         linkedProject={
           selectedDetailTender && canViewProjects
             ? projects.find((p) => p.tenderId === selectedDetailTender.id) || null
@@ -2729,6 +2914,7 @@ export default function App() {
             formOpen ||
             outcomeModalState.open ||
             auditModalOpen ||
+            deleteRequestTarget ||
             quoteFormOpen ||
             productFormOpen ||
             projectFormOpen ||
@@ -2742,13 +2928,7 @@ export default function App() {
           clearDetailUrlParamIfMatching('tender');
         }}
         onEdit={handleOpenEditTender}
-        onDelete={(t) =>
-          deleteTender(user.uid, workspaceOwnerId, t, {
-            canManageProducts: permissions.canManageProducts,
-            actor,
-            memberIds: activeMemberIds,
-          })
-        }
+        onDelete={handleDeleteTender}
         onOpenTenderDay={handleOpenTenderDay}
         onPreview={setPreviewTarget}
         onNewBidProduct={(tenderId, prefill) => handleOpenNewProduct(tenderId, prefill)}
@@ -2779,11 +2959,19 @@ export default function App() {
         }}
       />
 
+      <DeleteRequestModal
+        open={Boolean(deleteRequestTarget)}
+        target={deleteRequestTarget}
+        onClose={() => setDeleteRequestTarget(null)}
+        onSubmit={handleSubmitDeleteRequest}
+      />
+
       <BidProductDetailModal
         product={selectedDetailProduct}
         allProducts={bidProducts}
         tenders={tenders}
         currentUid={user.uid}
+        isAdmin={isAdmin}
         canManage={permissions.canManageProducts}
         canManageAccounting={canManageAccounting}
         onClose={() => {
@@ -2803,6 +2991,7 @@ export default function App() {
         companies={accountingCompanies}
         tenders={tenders}
         currentUid={user.uid}
+        isAdmin={isAdmin}
         canManage={canManageAccounting}
         onClose={() => {
           setDetailAccountingEntryId(null);
@@ -2827,6 +3016,7 @@ export default function App() {
         companies={accountingCompanies}
         tenders={tenders}
         currentUid={user.uid}
+        isAdmin={isAdmin}
         canManage={canManageAccounting}
         onClose={() => {
           setDetailAccountingChequeId(null);
@@ -2856,6 +3046,7 @@ export default function App() {
         quote={selectedDetailQuote}
         companyProfile={companyProfile}
         currentUid={user.uid}
+        isAdmin={isAdmin}
         canManageQuotes={canManageQuotes}
         canViewProjects={canViewProjects}
         disableEscClose={Boolean(quoteFormOpen || projectFormOpen || detailProjectId)}
@@ -2887,7 +3078,7 @@ export default function App() {
         currentUid={user.uid}
         currentEmail={actor.email}
         currentDisplayName={actor.displayName}
-        isAdmin={userAuth.role === 'admin'}
+        isAdmin={isAdmin}
         workspaceUsers={workspaceUsers}
         onSubmit={handleSaveProject}
       />
@@ -2899,7 +3090,7 @@ export default function App() {
           setEditingProjectTx(null);
           setProjectTxPrefill(null);
         }}
-        projects={projects.filter((p) => isProjectManager(p, user.uid))}
+        projects={isAdmin ? projects : projects.filter((p) => isProjectManager(p, user.uid))}
         companies={accountingCompanies}
         bidProducts={bidProducts}
         editingTx={editingProjectTx}
@@ -2914,7 +3105,7 @@ export default function App() {
         tenders={tenders}
         salesQuotes={salesQuotes}
         currentUid={user.uid}
-        isAdmin={userAuth.role === 'admin'}
+        isAdmin={isAdmin}
         workspaceUsers={workspaceUsers}
         disableEscClose={Boolean(
           projectFormOpen ||

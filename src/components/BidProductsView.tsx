@@ -19,6 +19,7 @@ function loadInitialViewMode(): ProductViewMode {
 
 interface BidProductsViewProps {
   currentUid?: string;
+  isAdmin?: boolean;
   products: BidProduct[];
   tenders: Tender[];
   onNewProduct: () => void;
@@ -34,6 +35,7 @@ interface BidProductsViewProps {
 
 export const BidProductsView: React.FC<BidProductsViewProps> = ({
   currentUid = '',
+  isAdmin = false,
   products,
   tenders,
   onNewProduct,
@@ -198,6 +200,7 @@ export const BidProductsView: React.FC<BidProductsViewProps> = ({
         <BidProductsTable
           products={filtered}
           currentUid={currentUid}
+          isAdmin={isAdmin}
           canManage={canManageProducts}
           canManageAccounting={canManageAccounting}
           showTenderColumn={true}
@@ -215,6 +218,7 @@ export const BidProductsView: React.FC<BidProductsViewProps> = ({
               key={product.id}
               product={product}
               currentUid={currentUid}
+              isAdmin={isAdmin}
               canManage={canManageProducts}
               canManageAccounting={canManageAccounting}
               onView={onViewProduct}

@@ -155,20 +155,29 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   };
 
   const handleQuickApprove = async (u: UserAuthorization) => {
-    await updateUserAuthorization(
-      currentUser.uid,
-      workspaceOwnerId,
-      u,
-      {
-        displayName: u.displayName,
-        department: u.department || 'İhale Birimi',
-        role: 'ihale_sorumlusu',
-        status: 'active',
-        permissions: { ...ROLE_DEFAULT_PERMISSIONS.ihale_sorumlusu },
-      },
-      managerUids
-    );
-    await onSyncWorkspace();
+    setSyncFeedback(null);
+    try {
+      await updateUserAuthorization(
+        currentUser.uid,
+        workspaceOwnerId,
+        u,
+        {
+          displayName: u.displayName,
+          department: u.department || 'İhale Birimi',
+          role: 'ihale_sorumlusu',
+          status: 'active',
+          permissions: { ...ROLE_DEFAULT_PERMISSIONS.ihale_sorumlusu },
+        },
+        managerUids
+      );
+      await onSyncWorkspace();
+    } catch (err) {
+      setSyncFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Kullanıcı onaylanırken veya erişimler senkronize edilirken hata oluştu.'
+      );
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -210,6 +219,12 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           : 'Tüm ihale ve kasa kayıtları zaten güncel.'
       );
       setTimeout(() => setSyncFeedback(null), 3500);
+    } catch (err) {
+      setSyncFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Erişim senkronizasyonu sırasında hata oluştu.'
+      );
     } finally {
       setSyncing(false);
     }

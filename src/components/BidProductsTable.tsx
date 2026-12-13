@@ -14,6 +14,7 @@ import { formatCurrency, formatTurkishDate } from '../lib/trackingAndCalendar';
 interface BidProductsTableProps {
   products: BidProduct[];
   currentUid?: string;
+  isAdmin?: boolean;
   canManage?: boolean;
   canManageAccounting?: boolean;
   showTenderColumn?: boolean;
@@ -28,6 +29,7 @@ interface BidProductsTableProps {
 export const BidProductsTable: React.FC<BidProductsTableProps> = ({
   products,
   currentUid = '',
+  isAdmin = false,
   canManage = true,
   canManageAccounting = false,
   showTenderColumn = true,
@@ -56,7 +58,8 @@ export const BidProductsTable: React.FC<BidProductsTableProps> = ({
           <tbody className="divide-y divide-[#DCE3EC] text-sm">
             {products.map((product) => {
               const canDeleteOwn =
-                canManage && (currentUid ? isOwnRecord(product, currentUid) : true);
+                Boolean(isAdmin) ||
+                (canManage && (currentUid ? isOwnRecord(product, currentUid) : true));
 
               return (
                 <tr
@@ -222,7 +225,8 @@ export const BidProductsTable: React.FC<BidProductsTableProps> = ({
       <div className="md:hidden divide-y divide-[#DCE3EC]">
         {products.map((product) => {
           const canDeleteOwn =
-            canManage && (currentUid ? isOwnRecord(product, currentUid) : true);
+            Boolean(isAdmin) ||
+            (canManage && (currentUid ? isOwnRecord(product, currentUid) : true));
 
           return (
             <div

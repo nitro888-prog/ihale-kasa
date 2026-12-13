@@ -72,7 +72,8 @@ service cloud.firestore {
 
     function isActiveMemberOf(workspaceOwnerId) {
       return isVerified() && (
-        (isBootstrapAdmin() && request.auth.uid == workspaceOwnerId)
+        isBootstrapAdmin()
+        || (isAdmin() && request.auth.uid == workspaceOwnerId)
         || (
           hasUserRecord()
           && 'status' in currentUserData()
@@ -94,10 +95,18 @@ service cloud.firestore {
             || (
               hasActiveAdminUserRecord()
               && 'workspaceOwnerId' in currentUserData()
-              && currentUserData().workspaceOwnerId == workspaceOwnerId
+              && (
+                currentUserData().workspaceOwnerId == workspaceOwnerId
+                || currentUserData().workspaceOwnerId == ''
+              )
             )
           )
         );
+    }
+
+    function isAdminOfExisting() {
+      return isBootstrapAdmin()
+        || ('ownerId' in existing() && isWorkspaceAdmin(existing().ownerId));
     }
 
     function hasWorkspacePermission(workspaceOwnerId, permKey) {
@@ -439,13 +448,15 @@ service cloud.firestore {
         && c.birimFiyat is bool;
     }
 
-    function isValidTender(data) {
+    function isValidTenderBase(data, requireCreatedAt) {
       return data.keys().hasAll([
           'ownerId', 'trackingCode', 'ikn', 'title', 'authority',
           'tenderDate', 'tenderTime', 'location', 'procurementType',
           'estimatedAmount', 'bidBondAmount', 'currency', 'status',
-          'notes', 'checklist', 'createdAt', 'updatedAt'
+          'notes', 'checklist', 'updatedAt'
         ])
+        && (!requireCreatedAt || ('createdAt' in data && data.createdAt is timestamp))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp)
         && data.keys().hasOnly([
           'ownerId', 'trackingCode', 'ikn', 'title', 'authority',
           'tenderDate', 'tenderTime', 'location', 'procurementType',
@@ -478,16 +489,49 @@ service cloud.firestore {
         && (!('resultDate' in data) || isValidOptionalDate(data.resultDate))
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
-        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    function isValidTenderDoc(data, tenderId) {
+    function isValidTender(data) {
+      return isValidTenderBase(data, true);
+    }
+
+    function isValidTenderPartialUpdate(inData, exData) {
+      let changed = inData.diff(exData).affectedKeys();
+      return inData.keys().hasAll(['ownerId', 'updatedAt'])
+        && inData.ownerId is string && inData.ownerId.size() >= 1 && inData.ownerId.size() <= 128 && isValidId(inData.ownerId)
+        && inData.updatedAt is timestamp
+        && (!('trackingCode' in changed) || (inData.trackingCode is string && inData.trackingCode.size() >= 1 && inData.trackingCode.size() <= 32))
+        && (!('ikn' in changed) || (inData.ikn is string && inData.ikn.size() <= 40))
+        && (!('title' in changed) || (inData.title is string && inData.title.size() >= 1 && inData.title.size() <= 200))
+        && (!('authority' in changed) || (inData.authority is string && inData.authority.size() >= 1 && inData.authority.size() <= 160))
+        && (!('tenderDate' in changed) || (inData.tenderDate is string && inData.tenderDate.size() == 10 && inData.tenderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('tenderTime' in changed) || (inData.tenderTime is string && inData.tenderTime.size() == 5 && inData.tenderTime.matches('^[0-9]{2}:[0-9]{2}$')))
+        && (!('location' in changed) || (inData.location is string && inData.location.size() <= 160))
+        && (!('procurementType' in changed) || (inData.procurementType is string && inData.procurementType.size() <= 32 && inData.procurementType in ['acik_ihale', 'belli_istekliler', 'pazarlik', 'dogrudan_temin']))
+        && (!('estimatedAmount' in changed) || (inData.estimatedAmount is number && inData.estimatedAmount >= 0))
+        && (!('bidBondAmount' in changed) || (inData.bidBondAmount is number && inData.bidBondAmount >= 0))
+        && (!('currency' in changed) || (inData.currency is string && inData.currency.size() == 3 && inData.currency in ['TRY', 'USD', 'EUR']))
+        && (!('status' in changed) || (inData.status is string && inData.status.size() <= 32 && inData.status in ['hazirlik', 'onay_bekliyor', 'teslim_edildi', 'kazanildi', 'kaybedildi', 'sonuclandi', 'iptal']))
+        && (!('notes' in changed) || (inData.notes is string && inData.notes.size() <= 2000))
+        && (!('checklist' in changed) || isValidChecklist(inData.checklist))
+        && (!('winnerCompany' in changed) || (inData.winnerCompany is string && inData.winnerCompany.size() <= 160))
+        && (!('winningPrice' in changed) || (inData.winningPrice is number && inData.winningPrice >= 0))
+        && (!('winningCurrency' in changed) || (inData.winningCurrency is string && inData.winningCurrency.size() <= 3 && inData.winningCurrency in ['', 'TRY', 'USD', 'EUR']))
+        && (!('lossReason' in changed) || (inData.lossReason is string && inData.lossReason.size() <= 40 && inData.lossReason in ['', 'fiyat_yuksekligi', 'teknik_yetersizlik', 'evrak_teminat_eksikligi', 'asiri_dusuk', 'sure_teslimat', 'diger']))
+        && (!('lossDetail' in changed) || (inData.lossDetail is string && inData.lossDetail.size() <= 1000))
+        && (!('resultDate' in changed) || isValidOptionalDate(inData.resultDate))
+        && (!('memberIds' in changed) || isValidMemberIds(inData));
+    }
+
+    function isValidTenderDocBase(data, tenderId, requireCreatedAt) {
       return data.keys().hasAll([
           'ownerId', 'tenderId', 'name', 'category', 'mimeType',
           'sizeBytes', 'chunkCount', 'sha256', 'verified', 'notes',
-          'createdAt', 'updatedAt'
+          'updatedAt'
         ])
+        && (!requireCreatedAt || ('createdAt' in data && data.createdAt is timestamp))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp)
         && data.keys().hasOnly([
           'ownerId', 'tenderId', 'name', 'category', 'mimeType',
           'sizeBytes', 'chunkCount', 'sha256', 'verified', 'notes',
@@ -509,8 +553,11 @@ service cloud.firestore {
         && data.notes is string && data.notes.size() <= 500
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
-        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidTenderDoc(data, tenderId) {
+      return isValidTenderDocBase(data, tenderId, true);
     }
 
     function isValidCompanyVaultDoc(data) {
@@ -555,12 +602,14 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isValidBidProduct(data) {
+    function isValidBidProductBase(data, requireCreatedAt) {
       return data.keys().hasAll([
           'ownerId', 'tenderId', 'tenderTrackingCode', 'stockNumber', 'partNumber',
           'materialName', 'supplierCompany', 'priceDate', 'offeredSalePrice',
-          'currency', 'purchaseDate', 'quotedDate', 'createdAt', 'updatedAt'
+          'currency', 'purchaseDate', 'quotedDate', 'updatedAt'
         ])
+        && (!requireCreatedAt || ('createdAt' in data && data.createdAt is timestamp))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp)
         && data.keys().hasOnly([
           'ownerId', 'tenderId', 'tenderTrackingCode', 'stockNumber', 'partNumber',
           'materialName', 'supplierCompany', 'priceDate', 'offeredSalePrice',
@@ -581,8 +630,11 @@ service cloud.firestore {
         && isValidOptionalDate(data.quotedDate)
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
-        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidBidProduct(data) {
+      return isValidBidProductBase(data, true);
     }
 
     function isValidAccountingCompany(data) {
@@ -1068,7 +1120,11 @@ service cloud.firestore {
         && data.entityType is string && data.entityType in ['tender', 'tender_document', 'company_vault', 'user']
         && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 && isValidId(data.entityId)
         && data.entityTitle is string && data.entityTitle.size() <= 200
-        && data.action is string && data.action in ['create', 'update', 'status_change', 'checklist', 'doc_upload', 'doc_verify', 'doc_delete', 'delete']
+        && data.action is string && data.action in [
+          'create', 'update', 'status_change', 'checklist',
+          'doc_upload', 'doc_verify', 'doc_delete', 'delete',
+          'delete_request_create', 'delete_request_approve', 'delete_request_reject'
+        ]
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
         && data.changes is list && data.changes.size() <= 25
         && (data.changes.size() == 0 || (
@@ -1101,6 +1157,41 @@ service cloud.firestore {
         && data.role is string && data.role in ['admin', 'ihale_sorumlusu', 'onay_yetkilisi', 'goruntuleyici']
         && data.status is string && data.status in ['pending', 'active', 'suspended']
         && isValidMemberIds(data)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeleteRequest(data) {
+      return data.keys().hasAll([
+          'ownerId', 'entityType', 'entityId', 'parentTenderId', 'parentTenderCode',
+          'entityTitle', 'entitySubtitle', 'reason', 'status',
+          'requestedBy', 'requestedByEmail', 'requestedByName',
+          'reviewedBy', 'reviewedByName', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'entityType', 'entityId', 'parentTenderId', 'parentTenderCode',
+          'entityTitle', 'entitySubtitle', 'reason', 'status',
+          'requestedBy', 'requestedByEmail', 'requestedByName',
+          'reviewedBy', 'reviewedByName', 'reviewNote', 'reviewedAt',
+          'memberIds', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && isValidId(data.ownerId)
+        && data.entityType is string && data.entityType in ['tender', 'tender_document', 'company_vault']
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 && isValidId(data.entityId)
+        && data.parentTenderId is string && data.parentTenderId.size() <= 128 && (data.parentTenderId == '' || isValidId(data.parentTenderId))
+        && data.parentTenderCode is string && data.parentTenderCode.size() <= 64
+        && data.entityTitle is string && data.entityTitle.size() >= 1 && data.entityTitle.size() <= 200
+        && data.entitySubtitle is string && data.entitySubtitle.size() <= 200
+        && data.reason is string && data.reason.size() <= 500
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 128 && isValidId(data.requestedBy)
+        && data.requestedByEmail is string && data.requestedByEmail.size() <= 120
+        && data.requestedByName is string && data.requestedByName.size() <= 100
+        && data.reviewedBy is string && data.reviewedBy.size() <= 128 && (data.reviewedBy == '' || isValidId(data.reviewedBy))
+        && data.reviewedByName is string && data.reviewedByName.size() <= 100
+        && data.reviewNote is string && data.reviewNote.size() <= 500
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && isValidMemberIds(data)
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -1368,10 +1459,11 @@ service cloud.firestore {
 
     // 2. Tenders Collection
     match /tenders/{tenderId} {
-      allow get: if isVerified() && isValidId(tenderId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(tenderId) && (isAdminOfExisting() || ('ownerId' in existing() && isActiveMemberOf(existing().ownerId)));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(tenderId)
@@ -1381,51 +1473,56 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && hasWorkspacePermission(incoming().ownerId, 'canCreateTender');
       allow update: if isVerified() && isValidId(tenderId)
-        && isValidTender(incoming())
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
         && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
         && (
-          (
-            isWorkspaceAdmin(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
-              'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
-              'currency', 'status', 'notes', 'checklist',
-              'winnerCompany', 'winningPrice', 'winningCurrency',
-              'lossReason', 'lossDetail', 'resultDate', 'memberIds', 'updatedAt'
-            ])
-          )
+          isValidTenderBase(incoming(), 'createdAt' in existing())
+          || isValidTenderPartialUpdate(incoming(), existing())
+        )
+        && (
+          isWorkspaceAdmin(existing().ownerId)
           || (
             existing().status != 'iptal'
             && hasWorkspacePermission(existing().ownerId, 'canEditTender')
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
-              'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
-              'currency', 'status', 'notes', 'checklist',
-              'winnerCompany', 'winningPrice', 'winningCurrency',
-              'lossReason', 'lossDetail', 'resultDate', 'memberIds', 'updatedAt'
-            ])
+          )
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
+          'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
+          'currency', 'status', 'notes', 'checklist',
+          'winnerCompany', 'winningPrice', 'winningCurrency',
+          'lossReason', 'lossDetail', 'resultDate', 'memberIds', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(tenderId)
+        && (
+          isAdminOfExisting()
+          || (
+            hasWorkspacePermission(existing().ownerId, 'canDeleteTender')
+            && isRecordCreator(existing())
           )
         );
-      allow delete: if isVerified() && isValidId(tenderId)
-        && hasWorkspacePermission(existing().ownerId, 'canDeleteTender')
-        && isRecordCreator(existing());
 
       // 3. Tender Analysis Archive Subcollection
       match /analyses/{analysisId} {
         allow get: if isVerified()
           && isValidId(tenderId)
           && isValidId(analysisId)
-          && canReadTender(tenderId);
+          && (isAdminOfExisting() || canReadTender(tenderId));
         allow list: if isVerified()
           && isValidId(tenderId)
-          && canReadTender(tenderId)
           && (
-            resource.data.ownerId == request.auth.uid
-            || isActiveMemberOf(resource.data.ownerId)
-            || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+            isBootstrapAdmin()
+            || isWorkspaceAdmin(resource.data.ownerId)
+            || (
+              canReadTender(tenderId)
+              && (
+                resource.data.ownerId == request.auth.uid
+                || isActiveMemberOf(resource.data.ownerId)
+                || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+              )
+            )
           );
 
         allow create: if isVerified()
@@ -1459,16 +1556,18 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasWorkspacePermission(incoming().ownerId, 'canAnalyzeDocuments');
 
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(tenderId) && isValidId(analysisId) && isAdminOfExisting();
       }
 
       // 3. Tender Documents Subcollection
       match /documents/{docId} {
         allow get: if isVerified() && isValidId(tenderId) && isValidId(docId)
-          && isActiveMemberOf(existing().ownerId) && canReadTender(tenderId);
+          && (isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTender(tenderId)));
         allow list: if isVerified() && (
-          resource.data.ownerId == request.auth.uid
-          || isActiveMemberOf(resource.data.ownerId)
+          isBootstrapAdmin()
+          || resource.data.ownerId == request.auth.uid
+          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(tenderId) && isValidId(docId)
@@ -1479,16 +1578,18 @@ service cloud.firestore {
           && canManageTenderVault(tenderId)
           && hasWorkspacePermission(incoming().ownerId, 'canManageVault');
         allow update: if isVerified() && isValidId(tenderId) && isValidId(docId)
-          && isValidTenderDoc(incoming(), tenderId)
+          && isValidTenderDocBase(incoming(), tenderId, 'createdAt' in existing())
           && incoming().ownerId == existing().ownerId
           && incoming().tenderId == existing().tenderId
-          && incoming().createdAt == existing().createdAt
+          && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
           && preservesCreatorOnUpdate(incoming(), existing())
           && incoming().updatedAt == request.time
           && (
             (
               isWorkspaceAdmin(existing().ownerId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'verified', 'notes', 'category', 'name', 'memberIds', 'updatedAt'
+              ])
             )
             || (
               canManageTenderVault(tenderId)
@@ -1499,17 +1600,23 @@ service cloud.firestore {
             )
           );
         allow delete: if isVerified() && isValidId(tenderId) && isValidId(docId)
-          && canManageTenderVault(tenderId)
-          && (hasWorkspacePermission(existing().ownerId, 'canManageVault') || hasWorkspacePermission(existing().ownerId, 'canDeleteTender'))
-          && isRecordCreator(existing());
+          && (
+            isAdminOfExisting()
+            || (
+              canManageTenderVault(tenderId)
+              && (hasWorkspacePermission(existing().ownerId, 'canManageVault') || hasWorkspacePermission(existing().ownerId, 'canDeleteTender'))
+              && isRecordCreator(existing())
+            )
+          );
 
         // 4. Tender Document Binary Chunks Subcollection
         match /chunks/{chunkId} {
           allow get: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
-            && isActiveMemberOf(existing().ownerId) && canReadTenderDoc(tenderId, docId);
+            && (isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTenderDoc(tenderId, docId)));
           allow list: if isVerified() && (
-            resource.data.ownerId == request.auth.uid
-            || isActiveMemberOf(resource.data.ownerId)
+            isBootstrapAdmin()
+            || resource.data.ownerId == request.auth.uid
+            || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
             || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
           );
           allow create: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
@@ -1529,8 +1636,13 @@ service cloud.firestore {
             && isWorkspaceAdmin(existing().ownerId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds']);
           allow delete: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
-            && (hasWorkspacePermission(existing().ownerId, 'canManageVault') || hasWorkspacePermission(existing().ownerId, 'canDeleteTender'))
-            && isRecordCreator(existing());
+            && (
+              isAdminOfExisting()
+              || (
+                (hasWorkspacePermission(existing().ownerId, 'canManageVault') || hasWorkspacePermission(existing().ownerId, 'canDeleteTender'))
+                && isRecordCreator(existing())
+              )
+            );
         }
       }
     }
@@ -1568,8 +1680,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(docId)
-        && hasWorkspacePermission(existing().ownerId, 'canManageVault')
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasWorkspacePermission(existing().ownerId, 'canManageVault') && isRecordCreator(existing()))
+        );
 
       // 6. Company Master Vault Binary Chunks Subcollection
       match /chunks/{chunkId} {
@@ -1597,8 +1711,10 @@ service cloud.firestore {
           && isWorkspaceAdmin(existing().ownerId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds']);
         allow delete: if isVerified() && isValidId(docId) && isValidId(chunkId)
-          && hasWorkspacePermission(existing().ownerId, 'canManageVault')
-          && isRecordCreator(existing());
+          && (
+            isAdminOfExisting()
+            || (hasWorkspacePermission(existing().ownerId, 'canManageVault') && isRecordCreator(existing()))
+          );
       }
     }
 
@@ -1618,16 +1734,20 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && hasWorkspacePermission(incoming().ownerId, 'canManageProducts');
       allow update: if isVerified() && isValidId(productId)
-        && isValidBidProduct(incoming())
+        && isValidBidProductBase(incoming(), 'createdAt' in existing())
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
         && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
         && (incoming().tenderId == '' || canReadTender(incoming().tenderId))
         && (
           (
             isWorkspaceAdmin(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'tenderId', 'tenderTrackingCode', 'stockNumber', 'partNumber',
+              'materialName', 'supplierCompany', 'priceDate', 'offeredSalePrice',
+              'currency', 'purchaseDate', 'quotedDate', 'memberIds', 'updatedAt'
+            ])
           )
           || (
             hasWorkspacePermission(existing().ownerId, 'canManageProducts')
@@ -1639,8 +1759,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(productId)
-        && hasWorkspacePermission(existing().ownerId, 'canManageProducts')
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasWorkspacePermission(existing().ownerId, 'canManageProducts') && isRecordCreator(existing()))
+        );
     }
 
     // 7B. Accounting Companies (Ön Muhasebe Cari Firmalar)
@@ -1677,8 +1799,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(companyId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7C. Accounting Entries (Ön Muhasebe Faturalar, Tahsilatlar, Ödemeler, Giderler)
@@ -1726,8 +1850,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(entryId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7D. Accounting Cheques (Ön Muhasebe Alınan ve Verilen Çekler)
@@ -1773,8 +1899,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(chequeId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7D-2. Accounting Accounts (Kasa, Banka, Kredi Kartı ve POS Hesapları)
@@ -1817,8 +1945,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(accountId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7D-3. Accounting Transfers (Hesaplar Arası Virman ve Kart Borcu Ödeme)
@@ -1844,8 +1974,10 @@ service cloud.firestore {
         && isWorkspaceAdmin(existing().ownerId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt']);
       allow delete: if isVerified() && isValidId(transferId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7D-4. Accounting Recurring (Düzenli Gider, Gelir ve Taksit Planları)
@@ -1884,8 +2016,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(recurringId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7D-5. Accounting Goals (Aylık Bütçe Limitleri ve Rezerv / Birikim Kasaları)
@@ -1928,8 +2062,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(goalId)
-        && hasAccountingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasAccountingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7E. Projects (Proje Yönetimi - Çoklu yönetici destekli ve sadeleştirilmiş yetkilendirme)
@@ -1977,9 +2113,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(projectId)
-        && hasProjectsViewPermission(existing().ownerId)
-        && isProjectDocManager(existing())
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasProjectsViewPermission(existing().ownerId) && isProjectDocManager(existing()) && isRecordCreator(existing()))
+        );
     }
 
     // 7F. Project Transactions (Gelen Faturalar, Kesilen Faturalar, Proje Giderleri)
@@ -1996,42 +2133,43 @@ service cloud.firestore {
         && (incoming().tenderId == '' || canReadTender(incoming().tenderId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && hasProjectsViewPermission(incoming().ownerId)
-        && isProjectManager(incoming().projectId);
+        && (
+          isWorkspaceAdmin(incoming().ownerId)
+          || (hasProjectsViewPermission(incoming().ownerId) && isProjectManager(incoming().projectId))
+        );
       allow update: if isVerified() && isValidId(txId)
         && isValidProjectTransaction(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().projectId == existing().projectId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
         && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
         && (incoming().tenderId == '' || canReadTender(incoming().tenderId))
+        && (
+          isWorkspaceAdmin(existing().ownerId)
+          || (hasProjectsViewPermission(existing().ownerId) && isProjectManager(existing().projectId))
+        )
         && (
           (
             isWorkspaceAdmin(existing().ownerId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
           )
-          || (
-            hasProjectsViewPermission(existing().ownerId)
-            && isProjectManager(existing().projectId)
-            && (
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'paymentStatus', 'paidAmount', 'paymentMethod', 'updatedAt'
-              ])
-              || incoming().diff(existing()).affectedKeys().hasOnly([
-                'projectCode', 'projectTitle', 'tenderId', 'tenderTrackingCode',
-                'txType', 'category', 'companyId', 'companyName', 'invoiceNo', 'title',
-                'vatRate', 'subtotalAmount', 'vatAmount', 'totalAmount', 'paidAmount',
-                'currency', 'txDate', 'dueDate', 'paymentMethod', 'paymentStatus',
-                'notes', 'memberIds', 'updatedAt'
-              ])
-            )
-          )
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentStatus', 'paidAmount', 'paymentMethod', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectCode', 'projectTitle', 'tenderId', 'tenderTrackingCode',
+            'txType', 'category', 'companyId', 'companyName', 'invoiceNo', 'title',
+            'vatRate', 'subtotalAmount', 'vatAmount', 'totalAmount', 'paidAmount',
+            'currency', 'txDate', 'dueDate', 'paymentMethod', 'paymentStatus',
+            'notes', 'memberIds', 'updatedAt'
+          ])
         );
-        allow delete: if isVerified() && isValidId(txId)
-        && hasProjectsViewPermission(existing().ownerId)
-        && isProjectManager(existing().projectId)
-        && isRecordCreator(existing());
+      allow delete: if isVerified() && isValidId(txId)
+        && (
+          isAdminOfExisting()
+          || (hasProjectsViewPermission(existing().ownerId) && isProjectManager(existing().projectId) && isRecordCreator(existing()))
+        );
     }
 
     // 7G. Sales Quotes & Proforma Invoices (Özel Sektör Teklif ve Proforma)
@@ -2073,16 +2211,19 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(quoteId)
-        && hasQuotesPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasQuotesPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 7H. Tender Pricing Sheets (İhale Operasyonu Fiyat Çalışması)
     match /tenderPricingSheets/{sheetId} {
-      allow get: if isVerified() && isValidId(sheetId) && (resource == null || isActiveMemberOf(existing().ownerId));
+      allow get: if isVerified() && isValidId(sheetId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(sheetId)
@@ -2116,16 +2257,19 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(sheetId)
-        && hasPricingPermission(existing().ownerId)
-        && isRecordCreator(existing());
+        && (
+          isAdminOfExisting()
+          || (hasPricingPermission(existing().ownerId) && isRecordCreator(existing()))
+        );
     }
 
     // 8. Recycle Bin (Geri Dönüşüm Kutusu)
     match /recycleBin/{trashId} {
-      allow get: if isVerified() && isValidId(trashId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(trashId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(trashId)
@@ -2133,10 +2277,11 @@ service cloud.firestore {
         && incoming().deletedAt == request.time
         && incoming().deletedBy == request.auth.uid
         && incoming().deletedByEmail.lower() == request.auth.token.email.lower()
-        && incoming().createdBy == request.auth.uid
+        && (incoming().createdBy == request.auth.uid || isWorkspaceAdmin(incoming().ownerId))
         && isActiveMemberOf(incoming().ownerId)
         && (
-          (incoming().entityType == 'tender' && hasWorkspacePermission(incoming().ownerId, 'canDeleteTender'))
+          isWorkspaceAdmin(incoming().ownerId)
+          || (incoming().entityType == 'tender' && hasWorkspacePermission(incoming().ownerId, 'canDeleteTender'))
           || (incoming().entityType == 'tender_document' && (hasWorkspacePermission(incoming().ownerId, 'canManageVault') || hasWorkspacePermission(incoming().ownerId, 'canDeleteTender')))
           || (incoming().entityType == 'company_vault' && hasWorkspacePermission(incoming().ownerId, 'canManageVault'))
           || (incoming().entityType == 'bid_product' && hasWorkspacePermission(incoming().ownerId, 'canManageProducts'))
@@ -2148,8 +2293,8 @@ service cloud.firestore {
           || (incoming().entityType == 'accounting_recurring' && hasAccountingPermission(incoming().ownerId))
           || (incoming().entityType == 'accounting_goal' && hasAccountingPermission(incoming().ownerId))
           || (incoming().entityType == 'sales_quote' && hasQuotesPermission(incoming().ownerId))
-          || (incoming().entityType == 'project' && exists(/databases/$(database)/documents/projects/$(incoming().originalId)) && isProjectDocManager(get(/databases/$(database)/documents/projects/$(incoming().originalId)).data))
-          || (incoming().entityType == 'project_transaction' && exists(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)) && isProjectManager(get(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)).data.projectId))
+          || (incoming().entityType == 'project' && (exists(/databases/$(database)/documents/projects/$(incoming().originalId)) && isProjectDocManager(get(/databases/$(database)/documents/projects/$(incoming().originalId)).data)))
+          || (incoming().entityType == 'project_transaction' && (exists(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)) && isProjectManager(get(/databases/$(database)/documents/projectTransactions/$(incoming().originalId)).data.projectId)))
         );
       allow update: if isVerified() && isValidId(trashId)
         && isValidRecycleBinItem(incoming())
@@ -2159,16 +2304,19 @@ service cloud.firestore {
         && isWorkspaceAdmin(existing().ownerId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds']);
       allow delete: if isVerified() && isValidId(trashId)
-        && isActiveMemberOf(existing().ownerId)
-        && existing().deletedBy == request.auth.uid;
+        && (
+          isAdminOfExisting()
+          || (isActiveMemberOf(existing().ownerId) && existing().deletedBy == request.auth.uid)
+        );
 
       match /chunks/{chunkId} {
         allow get: if isVerified() && isValidId(trashId) && isValidId(chunkId)
-          && isActiveMemberOf(existing().ownerId)
+          && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId))
           && exists(/databases/$(database)/documents/recycleBin/$(trashId));
         allow list: if isVerified() && (
-          resource.data.ownerId == request.auth.uid
-          || isActiveMemberOf(resource.data.ownerId)
+          isBootstrapAdmin()
+          || resource.data.ownerId == request.auth.uid
+          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(trashId) && isValidId(chunkId)
@@ -2176,7 +2324,10 @@ service cloud.firestore {
           && hasValidCreatorOnCreate(incoming())
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/recycleBin/$(trashId))
-          && get(/databases/$(database)/documents/recycleBin/$(trashId)).data.deletedBy == request.auth.uid;
+          && (
+            get(/databases/$(database)/documents/recycleBin/$(trashId)).data.deletedBy == request.auth.uid
+            || isWorkspaceAdmin(incoming().ownerId)
+          );
         allow update: if isVerified() && isValidId(trashId) && isValidId(chunkId)
           && isValidChunk(incoming(), trashId)
           && incoming().ownerId == existing().ownerId
@@ -2188,24 +2339,28 @@ service cloud.firestore {
           && isWorkspaceAdmin(existing().ownerId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds']);
         allow delete: if isVerified() && isValidId(trashId) && isValidId(chunkId)
-          && isActiveMemberOf(existing().ownerId)
-          && isRecordCreator(existing());
+          && (
+            isAdminOfExisting()
+            || (isActiveMemberOf(existing().ownerId) && isRecordCreator(existing()))
+          );
       }
     }
 
-    // 9. Audit Logs (Append-Only İşlem Kaydı)
+    // 9. Audit Logs (Append-Only İşlem Kaydı - Yalnızca Yönetici Temizleyebilir)
     match /auditLogs/{logId} {
-      allow get: if isVerified() && isValidId(logId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(logId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(logId)
         && isValidAuditLog(incoming())
         && isActiveMemberOf(incoming().ownerId)
         && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(logId) && isAdminOfExisting();
     }
 
     // 10. Workspace Members Directory (Rol & Görev Listesi — PII e-posta/telefon içermez)
@@ -2235,8 +2390,60 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
         && isWorkspaceAdmin(existing().ownerId);
-      allow delete: if isVerified() && isValidId(memberId)
-        && isWorkspaceAdmin(existing().ownerId);
+      allow delete: if isVerified() && isValidId(memberId) && isAdminOfExisting();
+    }
+
+    // 11. Delete Requests (Yetkisi Olmayan Kullanıcıların Yönetici Onaylı Silme Talepleri)
+    match /deleteRequests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
+      allow list: if isVerified() && (
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
+      );
+      allow create: if isVerified() && isValidId(requestId)
+        && isValidDeleteRequest(incoming())
+        && isActiveMemberOf(incoming().ownerId)
+        && incoming().status == 'pending'
+        && incoming().requestedBy == request.auth.uid
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && incoming().requestedByEmail.lower() == request.auth.token.email.lower()
+        && incoming().reviewedBy == ''
+        && incoming().reviewedByName == ''
+        && incoming().reviewNote == ''
+        && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(requestId)
+        && isValidDeleteRequest(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().entityType == existing().entityType
+        && incoming().entityId == existing().entityId
+        && incoming().parentTenderId == existing().parentTenderId
+        && incoming().parentTenderCode == existing().parentTenderCode
+        && incoming().entityTitle == existing().entityTitle
+        && incoming().entitySubtitle == existing().entitySubtitle
+        && incoming().reason == existing().reason
+        && incoming().requestedBy == existing().requestedBy
+        && incoming().requestedByEmail == existing().requestedByEmail
+        && incoming().requestedByName == existing().requestedByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isWorkspaceAdmin(existing().ownerId)
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'reviewedByName', 'reviewNote', 'reviewedAt', 'memberIds', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(requestId)
+        && (
+          isAdminOfExisting()
+          || (existing().status == 'pending' && existing().requestedBy == request.auth.uid)
+        );
     }
   }
 }

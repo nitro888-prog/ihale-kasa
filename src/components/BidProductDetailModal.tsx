@@ -24,6 +24,7 @@ interface BidProductDetailModalProps {
   allProducts: BidProduct[];
   tenders: Tender[];
   currentUid?: string;
+  isAdmin?: boolean;
   canManage?: boolean;
   canManageAccounting?: boolean;
   onClose: () => void;
@@ -40,6 +41,7 @@ export const BidProductDetailModal: React.FC<BidProductDetailModalProps> = ({
   allProducts,
   tenders,
   currentUid = '',
+  isAdmin = false,
   canManage = true,
   canManageAccounting = false,
   onClose,
@@ -107,7 +109,8 @@ export const BidProductDetailModal: React.FC<BidProductDetailModalProps> = ({
 
   if (!product) return null;
 
-  const canDeleteOwn = canManage && (currentUid ? isOwnRecord(product, currentUid) : true);
+  const canDeleteOwn =
+    Boolean(isAdmin) || (canManage && (currentUid ? isOwnRecord(product, currentUid) : true));
 
   const handleCopy = async (text: string, key: string) => {
     if (!text) return;

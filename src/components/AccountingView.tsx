@@ -89,6 +89,7 @@ type AccountingSubTab =
 
 interface AccountingViewProps {
   currentUid: string;
+  isAdmin?: boolean;
   companyName?: string;
   ownTaxNumber?: string;
   accounts: AccountingAccount[];
@@ -171,6 +172,7 @@ function normalizeKey(val: string): string {
 
 export const AccountingView: React.FC<AccountingViewProps> = ({
   currentUid,
+  isAdmin = false,
   companyName,
   ownTaxNumber,
   accounts,
@@ -1302,6 +1304,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       {subTab === 'accounts' && (
         <AccountingAccountsSection
           currentUid={currentUid}
+          isAdmin={isAdmin}
           accounts={accounts}
           entries={entries}
           transfers={transfers}
@@ -1326,6 +1329,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       {subTab === 'recurring_goals' && (
         <AccountingRecurringAndGoalsSection
           currentUid={currentUid}
+          isAdmin={isAdmin}
           recurring={recurring}
           goals={goals}
           entries={entries}
@@ -1393,7 +1397,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                   <tbody className="divide-y divide-[#DCE3EC] text-xs">
                     {filteredEntries.map((entry) => {
                       const canDeleteOwn =
-                        canManageAccounting && isOwnRecord(entry, currentUid);
+                        Boolean(isAdmin) || (canManageAccounting && isOwnRecord(entry, currentUid));
                       return (
                         <tr
                           key={entry.id}
@@ -1706,7 +1710,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                     <tbody className="divide-y divide-[#DCE3EC] text-xs">
                       {filteredCheques.map((ch) => {
                         const canDeleteOwn =
-                          canManageAccounting && isOwnRecord(ch, currentUid);
+                          Boolean(isAdmin) || (canManageAccounting && isOwnRecord(ch, currentUid));
                         const isCompleted =
                           ch.status === 'tahsil_edildi' ||
                           ch.status === 'odendi' ||
@@ -1990,7 +1994,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                   <tbody className="divide-y divide-[#DCE3EC]">
                     {companyLedgers.map(({ company, txCount, productCount, totalsByCurrency }) => {
                       const canDeleteOwn =
-                        canManageAccounting && isOwnRecord(company, currentUid);
+                        Boolean(isAdmin) || (canManageAccounting && isOwnRecord(company, currentUid));
                       const activeCurs = CURRENCIES.filter(
                         (c) =>
                           totalsByCurrency[c].debt > 0 ||
@@ -2167,7 +2171,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {companyLedgers.map(({ company, txCount, productCount, totalsByCurrency }) => {
                 const canDeleteOwn =
-                  canManageAccounting && isOwnRecord(company, currentUid);
+                  Boolean(isAdmin) || (canManageAccounting && isOwnRecord(company, currentUid));
                 const activeCurs = CURRENCIES.filter(
                   (c) =>
                     totalsByCurrency[c].debt > 0 ||

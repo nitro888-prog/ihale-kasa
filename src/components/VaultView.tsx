@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Lock,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
@@ -17,13 +18,19 @@ import {
   COMPANY_VAULT_CATEGORY_LABELS,
   CompanyVaultCategory,
   CompanyVaultDocument,
+  DeleteRequest,
   isOwnRecord,
   TENDER_DOC_CATEGORY_LABELS,
   Tender,
   TenderDocCategory,
   TenderDocument,
 } from '../types/tender';
-import { formatBytes, formatTurkishDate, getDaysDifference } from '../lib/trackingAndCalendar';
+import {
+  formatBytes,
+  formatTurkishDate,
+  formatTurkishTimestamp,
+  getDaysDifference,
+} from '../lib/trackingAndCalendar';
 import { trIncludes } from '../lib/turkishSearch';
 import {
   deleteCompanyVaultDocument,
@@ -36,6 +43,7 @@ import {
   uploadTenderDocument,
 } from '../services/firestoreService';
 import { PreviewTarget } from './DocumentPreviewModal';
+import { DeleteRequestTarget } from './DeleteRequestModal';
 
 interface VaultViewProps {
   uid: string;
@@ -45,7 +53,10 @@ interface VaultViewProps {
   tenders: Tender[];
   companyVault: CompanyVaultDocument[];
   canManageVault?: boolean;
+  isAdmin?: boolean;
+  deleteRequests?: DeleteRequest[];
   onPreview: (target: PreviewTarget) => void;
+  onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
 type VaultTab = 'company' | 'tenders';
@@ -58,7 +69,10 @@ export const VaultView: React.FC<VaultViewProps> = ({
   tenders,
   companyVault,
   canManageVault = true,
+  isAdmin = false,
+  deleteRequests = [],
   onPreview,
+  onRequestDelete,
 }) => {
   const [activeTab, setActiveTab] = useState<VaultTab>('company');
 
@@ -195,6 +209,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
       await deleteCompanyVaultDocument(uid, workspaceOwnerId, cv, {
         actor,
         memberIds,
+        isAdmin,
       });
     } catch (err) {
       setCvError(err instanceof Error ? err.message : 'Evrak silinemedi.');
@@ -208,6 +223,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
         actor,
         parentTenderCode: selectedTender?.trackingCode || '',
         memberIds,
+        isAdmin,
       });
     } catch (err) {
       setTdError(err instanceof Error ? err.message : 'Doküman silinemedi.');
@@ -462,7 +478,13 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 <div className="divide-y divide-[#DCE3EC]">
                   {filteredCompanyVault.map((cv) => {
                     const diff = cv.expiryDate ? getDaysDifference(cv.expiryDate) : null;
-                    const canDeleteOwn = canManageVault && isOwnRecord(cv, uid);
+                    const canDeleteOwn = Boolean(isAdmin || (canManageVault && isOwnRecord(cv, uid)));
+                    const pendingVaultReq = deleteRequests.find(
+                      (r) =>
+                        r.entityType === 'company_vault' &&
+                        r.entityId === cv.id &&
+                        r.status === 'pending'
+                    );
                     const isEditingThisExpiry = editingExpiryId === cv.id;
                     return (
                       <div
@@ -505,10 +527,13 @@ export const VaultView: React.FC<VaultViewProps> = ({
                               ) : (
                                 <span className="text-[#4E5D6C]">Süresiz</span>
                               )}
-                              {cv.createdByName && (
+                              {Boolean(cv.createdByName || cv.createdAt) && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span>Ekleyen: {cv.createdByName}</span>
+                                  <span>
+                                    Ekleyen: {cv.createdByName || 'Kullanıcı'}
+                                    {cv.createdAt ? ` · ${formatTurkishTimestamp(cv.createdAt)}` : ''}
+                                  </span>
                                 </>
                               )}
                             </div>
@@ -559,14 +584,27 @@ export const VaultView: React.FC<VaultViewProps> = ({
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
+                            ) : pendingVaultReq ? (
+                              <span className="text-[11px] font-medium text-amber-800 px-2 whitespace-nowrap">
+                                Onay Bekliyor
+                              </span>
                             ) : (
-                              canManageVault && (
-                                <span
-                                  title="Yalnızca bu evrakı ekleyen kullanıcı silebilir"
-                                  className="inline-flex items-center gap-1 text-[11px] text-[#4E5D6C] px-2"
+                              onRequestDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onRequestDelete({
+                                      entityType: 'company_vault',
+                                      entityId: cv.id,
+                                      entityTitle: cv.name,
+                                      entitySubtitle: COMPANY_VAULT_CATEGORY_LABELS[cv.category],
+                                    })
+                                  }
+                                  className="min-h-[40px] px-2.5 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                                 >
-                                  <Lock className="w-3 h-3" />
-                                </span>
+                                  <ShieldAlert className="w-3.5 h-3.5" />
+                                  <span>Silme Onayı İste</span>
+                                </button>
                               )
                             )}
                           </div>
@@ -694,7 +732,15 @@ export const VaultView: React.FC<VaultViewProps> = ({
           ) : (
             <div className="divide-y divide-[#DCE3EC]">
               {tenderDocs.map((d) => {
-                const canDeleteOwnDoc = canManageVault && isOwnRecord(d, uid);
+                const canDeleteOwnDoc = Boolean(
+                  isAdmin || (canManageVault && isOwnRecord(d, uid))
+                );
+                const pendingDocReq = deleteRequests.find(
+                  (r) =>
+                    r.entityType === 'tender_document' &&
+                    r.entityId === d.id &&
+                    r.status === 'pending'
+                );
                 return (
                   <div
                     key={d.id}
@@ -710,10 +756,13 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         <span className="font-mono text-[11px] text-[#007A53]">
                           SHA-256: {d.sha256.slice(0, 10)}
                         </span>
-                        {d.createdByName && (
+                        {Boolean(d.createdByName || d.createdAt) && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>Ekleyen: {d.createdByName}</span>
+                            <span>
+                              Ekleyen: {d.createdByName || 'Kullanıcı'}
+                              {d.createdAt ? ` · ${formatTurkishTimestamp(d.createdAt)}` : ''}
+                            </span>
                           </>
                         )}
                       </div>
@@ -751,14 +800,29 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
+                      ) : pendingDocReq ? (
+                        <span className="text-[11px] font-medium text-amber-800 px-2 whitespace-nowrap">
+                          Onay Bekliyor
+                        </span>
                       ) : (
-                        canManageVault && (
-                          <span
-                            title="Yalnızca bu dokümanı yükleyen kullanıcı silebilir"
-                            className="inline-flex items-center gap-1 text-[11px] text-[#4E5D6C] px-2"
+                        onRequestDelete && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestDelete({
+                                entityType: 'tender_document',
+                                entityId: d.id,
+                                entityTitle: d.name,
+                                entitySubtitle: `${selectedTender?.trackingCode || ''} · ${TENDER_DOC_CATEGORY_LABELS[d.category]}`,
+                                parentTenderId: selectedTenderId,
+                                parentTenderCode: selectedTender?.trackingCode || '',
+                              })
+                            }
+                            className="min-h-[44px] px-2.5 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                           >
-                            <Lock className="w-3 h-3" />
-                          </span>
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Silme Onayı İste</span>
+                          </button>
                         )
                       )}
                     </div>

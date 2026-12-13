@@ -39,6 +39,7 @@ interface AppShellProps {
   userAuth: UserAuthorization;
   permissions: UserPermissions;
   pendingUsersCount?: number;
+  pendingDeleteRequestsCount?: number;
   trashCount?: number;
   companyProfile: CompanyProfile | null;
   activeView: ActiveView;
@@ -79,6 +80,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   userAuth,
   permissions,
   pendingUsersCount = 0,
+  pendingDeleteRequestsCount = 0,
   trashCount = 0,
   companyProfile,
   activeView,
@@ -245,9 +247,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                         {todayTendersCount}
                       </span>
                     )}
-                    {item.id === 'trash' && trashCount > 0 && (
-                      <span className="text-xs font-mono font-semibold text-slate-300 tabular-nums">
-                        {trashCount}
+                    {item.id === 'trash' && (trashCount > 0 || pendingDeleteRequestsCount > 0) && (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono tabular-nums">
+                        {pendingDeleteRequestsCount > 0 && (
+                          <span
+                            title={`${pendingDeleteRequestsCount} silme onay talebi bekliyor`}
+                            className="font-bold text-[#FBBF24]"
+                          >
+                            +{pendingDeleteRequestsCount}
+                          </span>
+                        )}
+                        {trashCount > 0 && (
+                          <span className="font-semibold text-slate-300">{trashCount}</span>
+                        )}
                       </span>
                     )}
                     {item.id === 'users' && pendingUsersCount > 0 && (

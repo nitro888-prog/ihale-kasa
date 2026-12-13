@@ -17,7 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
-import { auth, db, firebaseTargetInfo, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, firebaseTargetInfo, handleFirestoreError, isQuotaExceededError, OperationType } from '../lib/firebase';
 import {
   addDaysToDateStr,
   assembleChunksToBlob,
@@ -66,6 +66,9 @@ import {
   CompanyVaultDocument,
   CurrencyCode,
   DEFAULT_CHECKLIST,
+  DELETE_REQUEST_ENTITY_LABELS,
+  DeleteRequest,
+  DeleteRequestEntityType,
   formatProjectManagerNames,
   FULL_PERMISSIONS,
   isOwnRecord,
@@ -114,6 +117,54 @@ function makeSafeId(prefix: string): string {
 
 function clampString(val: string, max: number): string {
   return (val || '').trim().slice(0, max);
+}
+
+function normalizeTenderTime(val?: string): string {
+  const raw = (val || '').trim();
+  const match = raw.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (!match) return '10:00';
+  const hh = Math.min(23, Math.max(0, Number(match[1])));
+  const mm = Math.min(59, Math.max(0, Number(match[2])));
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function sanitizeSafeId(val: string | undefined | null, fallback: string): string {
+  const trimmed = (val || '').trim();
+  if (trimmed && /^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    return trimmed.slice(0, 128);
+  }
+  const cleanFallback = (fallback || 'system').trim();
+  return /^[a-zA-Z0-9_-]+$/.test(cleanFallback) ? cleanFallback.slice(0, 128) : 'system';
+}
+
+async function deleteRefsInBatches(refs: DocumentReference[]): Promise<number> {
+  if (refs.length === 0) return 0;
+  let deleted = 0;
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+    const slice = refs.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      slice.forEach((ref) => batch.delete(ref));
+      await batch.commit();
+      deleted += slice.length;
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw err;
+      }
+      for (const ref of slice) {
+        try {
+          await deleteDoc(ref);
+          deleted += 1;
+        } catch (singleErr) {
+          if (isQuotaExceededError(singleErr)) {
+            throw singleErr;
+          }
+        }
+      }
+    }
+  }
+  return deleted;
 }
 
 export function buildMemberIds(
@@ -384,10 +435,6 @@ export async function ensureUserAuthorization(
         }
       }
 
-      if (data.status === 'active' && data.workspaceOwnerId) {
-        await safeSyncWorkspaceMemberCard(data);
-      }
-
       return data;
     }
 
@@ -513,10 +560,11 @@ export function subscribeAllUsers(
 ) {
   const path = 'users';
   const q = isBootstrap
-    ? collection(db, 'users')
+    ? query(collection(db, 'users'), limit(200))
     : query(
         collection(db, 'users'),
-        where('managerUids', 'array-contains', currentUid)
+        where('managerUids', 'array-contains', currentUid),
+        limit(200)
       );
 
   return onSnapshot(
@@ -551,8 +599,12 @@ export function subscribeUserInvites(
 ) {
   const path = 'userInvites';
   const q = isBootstrap
-    ? collection(db, 'userInvites')
-    : query(collection(db, 'userInvites'), where('invitedBy', '==', currentUid));
+    ? query(collection(db, 'userInvites'), limit(200))
+    : query(
+        collection(db, 'userInvites'),
+        where('invitedBy', '==', currentUid),
+        limit(200)
+      );
 
   return onSnapshot(
     q,
@@ -733,13 +785,19 @@ async function commitInChunks(
       }
       await batch.commit();
       updatedCount += slice.length;
-    } catch {
+    } catch (batchErr) {
+      if (isQuotaExceededError(batchErr)) {
+        throw batchErr;
+      }
       // Fall back to individual updates so one legacy doc never aborts the entire sync
       for (const op of slice) {
         try {
           await updateDoc(op.ref, op.data);
           updatedCount += 1;
-        } catch {
+        } catch (itemErr) {
+          if (isQuotaExceededError(itemErr)) {
+            throw itemErr;
+          }
           // Skip doc that cannot be updated
         }
       }
@@ -1054,7 +1112,8 @@ export function subscribeTenders(
   const path = 'tenders';
   const q = query(
     collection(db, 'tenders'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -1103,7 +1162,7 @@ export async function createTender(
     title: clampString(input.title, SCHEMA_LIMITS.TITLE_MAX),
     authority: clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX),
     tenderDate: input.tenderDate,
-    tenderTime: input.tenderTime || '10:00',
+    tenderTime: normalizeTenderTime(input.tenderTime),
     location: clampString(input.location, SCHEMA_LIMITS.LOCATION_MAX),
     procurementType: input.procurementType,
     estimatedAmount: Math.max(0, Number(input.estimatedAmount) || 0),
@@ -1184,7 +1243,8 @@ export async function updateTender(
   if (input.authority !== undefined)
     updateData.authority = clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX);
   if (input.tenderDate !== undefined) updateData.tenderDate = input.tenderDate;
-  if (input.tenderTime !== undefined) updateData.tenderTime = input.tenderTime;
+  if (input.tenderTime !== undefined)
+    updateData.tenderTime = normalizeTenderTime(input.tenderTime);
   if (input.location !== undefined)
     updateData.location = clampString(input.location, SCHEMA_LIMITS.LOCATION_MAX);
   if (input.procurementType !== undefined)
@@ -1216,30 +1276,41 @@ export async function updateTender(
     await updateDoc(doc(db, 'tenders', tenderId), updateData);
     const activeUid = options?.currentUid || auth.currentUser?.uid;
     const ownerId =
-      options?.workspaceOwnerId || options?.previousTender?.ownerId || activeUid;
+      options?.previousTender?.ownerId || options?.workspaceOwnerId || activeUid;
     const allowProductSync = options?.canSyncProducts ?? true;
 
     if (input.trackingCode !== undefined && activeUid && ownerId && allowProductSync) {
-      const nextCode = clampString(
-        input.trackingCode,
-        SCHEMA_LIMITS.TRACKING_CODE_MAX
-      );
-      const linkedSnap = await getDocs(
-        query(
-          collection(db, 'bidProducts'),
-          ownerOrMemberFilter(activeUid, ownerId),
-          where('tenderId', '==', tenderId)
-        )
-      );
-      if (!linkedSnap.empty) {
-        const batch = writeBatch(db);
-        linkedSnap.docs.forEach((p) => {
-          batch.update(p.ref, {
-            tenderTrackingCode: nextCode,
-            updatedAt: serverTimestamp(),
-          });
-        });
-        await batch.commit();
+      try {
+        const nextCode = clampString(
+          input.trackingCode,
+          SCHEMA_LIMITS.TRACKING_CODE_MAX
+        );
+        const linkedSnap = await getDocs(
+          query(
+            collection(db, 'bidProducts'),
+            ownerOrMemberFilter(activeUid, ownerId),
+            where('tenderId', '==', tenderId)
+          )
+        );
+        if (!linkedSnap.empty) {
+          await commitInChunks(
+            linkedSnap.docs.map((p) => ({
+              ref: p.ref,
+              data: {
+                tenderTrackingCode: nextCode,
+                updatedAt: serverTimestamp(),
+              },
+            }))
+          );
+        }
+      } catch (syncErr) {
+        if (isQuotaExceededError(syncErr)) {
+          throw syncErr;
+        }
+        console.warn(
+          '[UpdateTender] Bağlı ürün kartları takip kodu güncellenemedi:',
+          syncErr instanceof Error ? syncErr.message : String(syncErr)
+        );
       }
     }
 
@@ -1448,6 +1519,111 @@ export async function updateTenderStatus(
   }
 }
 
+async function permanentlyPurgeTenderDoc(
+  tenderId: string,
+  docId: string,
+  currentUid: string,
+  ownerId: string,
+  isAdmin: boolean
+): Promise<number> {
+  let deleted = 0;
+  const chunksRef = collection(db, 'tenders', tenderId, 'documents', docId, 'chunks');
+  const chunksSnap = await getDocs(
+    isAdmin ? chunksRef : query(chunksRef, ownerOrMemberFilter(currentUid, ownerId))
+  );
+  if (!chunksSnap.empty) {
+    deleted += await deleteRefsInBatches(chunksSnap.docs.map((c) => c.ref));
+  }
+  await deleteDoc(doc(db, 'tenders', tenderId, 'documents', docId));
+  deleted += 1;
+  return deleted;
+}
+
+async function permanentlyPurgeSingleTender(
+  currentUid: string,
+  workspaceOwnerId: string,
+  tender: Pick<Tender, 'id' | 'ownerId'>,
+  options?: { isAdmin?: boolean; canManageProducts?: boolean }
+): Promise<{ deletedSubdocs: number; deletedPricingSheets: number }> {
+  const tenderId = tender.id;
+  const effectiveOwnerId = tender.ownerId || workspaceOwnerId;
+  const isAdmin = Boolean(options?.isAdmin);
+  let deletedSubdocs = 0;
+  let deletedPricingSheets = 0;
+
+  const docsCol = collection(db, 'tenders', tenderId, 'documents');
+  const docsSnap = await getDocs(
+    isAdmin ? docsCol : query(docsCol, ownerOrMemberFilter(currentUid, effectiveOwnerId))
+  );
+  for (const d of docsSnap.docs) {
+    deletedSubdocs += await permanentlyPurgeTenderDoc(
+      tenderId,
+      d.id,
+      currentUid,
+      effectiveOwnerId,
+      isAdmin
+    );
+  }
+
+  try {
+    const analysesCol = collection(db, 'tenders', tenderId, 'analyses');
+    const analysesSnap = await getDocs(
+      isAdmin ? analysesCol : query(analysesCol, ownerOrMemberFilter(currentUid, effectiveOwnerId))
+    );
+    if (!analysesSnap.empty) {
+      deletedSubdocs += await deleteRefsInBatches(analysesSnap.docs.map((a) => a.ref));
+    }
+  } catch (err) {
+    if (isQuotaExceededError(err)) throw err;
+  }
+
+  if (options?.canManageProducts || isAdmin) {
+    try {
+      const linkedProductsSnap = await getDocs(
+        query(
+          collection(db, 'bidProducts'),
+          ownerOrMemberFilter(currentUid, effectiveOwnerId),
+          where('tenderId', '==', tenderId)
+        )
+      );
+      if (!linkedProductsSnap.empty) {
+        await commitInChunks(
+          linkedProductsSnap.docs.map((p) => ({
+            ref: p.ref,
+            data: {
+              tenderId: '',
+              tenderTrackingCode: '',
+              updatedAt: serverTimestamp(),
+            },
+          }))
+        );
+      }
+    } catch (prodErr) {
+      if (isQuotaExceededError(prodErr)) {
+        throw prodErr;
+      }
+      console.warn(
+        '[DeleteTender] Bağlı ürün kartı bağlantısı temizlenemedi:',
+        prodErr instanceof Error ? prodErr.message : String(prodErr)
+      );
+    }
+  }
+
+  try {
+    const pricingRef = doc(db, 'tenderPricingSheets', `prc_${tenderId}`);
+    const pricingSnap = await getDoc(pricingRef);
+    if (pricingSnap.exists()) {
+      await deleteDoc(pricingRef);
+      deletedPricingSheets += 1;
+    }
+  } catch (err) {
+    if (isQuotaExceededError(err)) throw err;
+  }
+
+  await deleteDoc(doc(db, 'tenders', tenderId));
+  return { deletedSubdocs, deletedPricingSheets };
+}
+
 export async function deleteTender(
   currentUid: string,
   workspaceOwnerId: string,
@@ -1456,69 +1632,95 @@ export async function deleteTender(
     canManageProducts?: boolean;
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
+    permanent?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(tender, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(tender, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan ihale kaydı silinemez.');
   }
 
   const tenderId = tender.id;
-  const docsPath = `tenders/${tenderId}/documents`;
+  const docsPath = `tenders/${tenderId}`;
   const actor = resolveActor(options?.actor);
+  const effectiveOwnerId = tender.ownerId || workspaceOwnerId;
   const members = buildMemberIds(workspaceOwnerId, options?.memberIds || tender.memberIds);
   const canManageProducts = options?.canManageProducts ?? true;
 
-  const docsSnap = await getDocs(
-    query(
-      collection(db, 'tenders', tenderId, 'documents'),
-      ownerOrMemberFilter(currentUid, workspaceOwnerId)
-    )
-  );
-  const tenderDocs: TenderDocument[] = docsSnap.docs.map((d) => ({
-    ...(d.data() as Omit<TenderDocument, 'id'>),
-    id: d.id,
-  }));
-
-  const foreignDoc = tenderDocs.find((d) => !isOwnRecord(d, currentUid));
-  if (foreignDoc) {
-    throw new Error(
-      `Bu ihale dosyasında başka bir kullanıcı tarafından yüklenmiş doküman ("${foreignDoc.name}") bulunduğu için silinemez.`
-    );
-  }
-
   try {
+    if (options?.permanent && options?.isAdmin) {
+      await permanentlyPurgeSingleTender(currentUid, workspaceOwnerId, tender, {
+        isAdmin: true,
+        canManageProducts,
+      });
+      return;
+    }
+
+    const docsCol = collection(db, 'tenders', tenderId, 'documents');
+    const docsSnap = await getDocs(
+      options?.isAdmin
+        ? docsCol
+        : query(docsCol, ownerOrMemberFilter(currentUid, effectiveOwnerId))
+    );
+    const tenderDocs: TenderDocument[] = docsSnap.docs.map((d) => ({
+      ...(d.data() as Omit<TenderDocument, 'id'>),
+      id: d.id,
+    }));
+
+    if (!options?.isAdmin) {
+      const foreignDoc = tenderDocs.find((d) => !isOwnRecord(d, currentUid));
+      if (foreignDoc) {
+        throw new Error(
+          `Bu ihale dosyasında başka bir kullanıcı tarafından yüklenmiş doküman ("${foreignDoc.name}") bulunduğu için silinemez.`
+        );
+      }
+    }
+
     for (const d of tenderDocs) {
       await deleteTenderDocument(currentUid, workspaceOwnerId, tenderId, d, {
         actor,
         parentTenderCode: tender.trackingCode,
         memberIds: members,
+        isAdmin: options?.isAdmin,
+        permanent: options?.permanent,
       });
     }
 
-    if (canManageProducts) {
-      const linkedProductsSnap = await getDocs(
-        query(
-          collection(db, 'bidProducts'),
-          ownerOrMemberFilter(currentUid, workspaceOwnerId),
-          where('tenderId', '==', tenderId)
-        )
-      );
-      if (!linkedProductsSnap.empty) {
-        const batch = writeBatch(db);
-        linkedProductsSnap.docs.forEach((p) => {
-          batch.update(p.ref, {
-            tenderId: '',
-            tenderTrackingCode: '',
-            updatedAt: serverTimestamp(),
-          });
-        });
-        await batch.commit();
+    if (canManageProducts || options?.isAdmin) {
+      try {
+        const linkedProductsSnap = await getDocs(
+          query(
+            collection(db, 'bidProducts'),
+            ownerOrMemberFilter(currentUid, effectiveOwnerId),
+            where('tenderId', '==', tenderId)
+          )
+        );
+        if (!linkedProductsSnap.empty) {
+          await commitInChunks(
+            linkedProductsSnap.docs.map((p) => ({
+              ref: p.ref,
+              data: {
+                tenderId: '',
+                tenderTrackingCode: '',
+                updatedAt: serverTimestamp(),
+              },
+            }))
+          );
+        }
+      } catch (prodErr) {
+        if (isQuotaExceededError(prodErr)) {
+          throw prodErr;
+        }
+        console.warn(
+          '[DeleteTender] Bağlı ürün kartı bağlantısı temizlenemedi:',
+          prodErr instanceof Error ? prodErr.message : String(prodErr)
+        );
       }
     }
 
     const trashId = makeSafeId('tr');
     await setDoc(doc(db, 'recycleBin', trashId), {
-      ownerId: workspaceOwnerId,
+      ownerId: effectiveOwnerId,
       entityType: 'tender',
       originalId: tender.id,
       parentTenderId: tender.id,
@@ -1528,12 +1730,18 @@ export async function deleteTender(
         `${tender.trackingCode} · ${tender.authority}`.trim(),
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(tender.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? tender.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        tender.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(tender.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         trackingCode: tender.trackingCode,
@@ -1541,7 +1749,7 @@ export async function deleteTender(
         title: tender.title,
         authority: tender.authority,
         tenderDate: tender.tenderDate,
-        tenderTime: tender.tenderTime,
+        tenderTime: normalizeTenderTime(tender.tenderTime),
         location: tender.location || '',
         procurementType: tender.procurementType,
         estimatedAmount: tender.estimatedAmount || 0,
@@ -1550,6 +1758,12 @@ export async function deleteTender(
         status: tender.status,
         notes: tender.notes || '',
         checklist: tender.checklist || { ...DEFAULT_CHECKLIST },
+        winnerCompany: tender.winnerCompany || '',
+        winningPrice: tender.winningPrice || 0,
+        winningCurrency: tender.winningCurrency || '',
+        lossReason: tender.lossReason || '',
+        lossDetail: tender.lossDetail || '',
+        resultDate: tender.resultDate || '',
       },
       chunkCount: 0,
       memberIds: members,
@@ -1557,7 +1771,7 @@ export async function deleteTender(
 
     await deleteDoc(doc(db, 'tenders', tenderId));
     await safeRecordAuditLog({
-      ownerId: workspaceOwnerId,
+      ownerId: effectiveOwnerId,
       tenderId,
       entityType: 'tender',
       entityId: tenderId,
@@ -1576,6 +1790,9 @@ export async function deleteTender(
       memberIds: members,
     });
   } catch (error) {
+    if (error instanceof Error && error.message.includes('başka bir kullanıcı')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, docsPath);
   }
 }
@@ -1590,7 +1807,8 @@ export function subscribeTenderDocuments(
   const path = `tenders/${tenderId}/documents`;
   const q = query(
     collection(db, 'tenders', tenderId, 'documents'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -1745,22 +1963,36 @@ export async function deleteTenderDocument(
     actor?: ActorIdentity;
     parentTenderCode?: string;
     memberIds?: string[];
+    isAdmin?: boolean;
+    permanent?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(docMeta, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(docMeta, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından yüklenen doküman silinemez.');
   }
 
   const path = `tenders/${tenderId}/documents/${docMeta.id}`;
   const actor = resolveActor(options?.actor);
+  const effectiveDocOwnerId = docMeta.ownerId || workspaceOwnerId;
   const members = buildMemberIds(workspaceOwnerId, options?.memberIds || docMeta.memberIds);
 
   try {
+    if (options?.permanent && options?.isAdmin) {
+      await permanentlyPurgeTenderDoc(
+        tenderId,
+        docMeta.id,
+        currentUid,
+        effectiveDocOwnerId,
+        true
+      );
+      return;
+    }
+
+    const chunksCol = collection(db, 'tenders', tenderId, 'documents', docMeta.id, 'chunks');
     const chunksSnap = await getDocs(
-      query(
-        collection(db, 'tenders', tenderId, 'documents', docMeta.id, 'chunks'),
-        ownerOrMemberFilter(currentUid, workspaceOwnerId)
-      )
+      options?.isAdmin
+        ? chunksCol
+        : query(chunksCol, ownerOrMemberFilter(currentUid, effectiveDocOwnerId))
     );
     const orderedChunks = chunksSnap.docs
       .map((c) => ({ ref: c.ref, data: c.data() as { index: number; data: string } }))
@@ -1768,7 +2000,7 @@ export async function deleteTenderDocument(
 
     const trashId = makeSafeId('tr');
     await setDoc(doc(db, 'recycleBin', trashId), {
-      ownerId: workspaceOwnerId,
+      ownerId: effectiveDocOwnerId,
       entityType: 'tender_document',
       originalId: docMeta.id,
       parentTenderId: tenderId,
@@ -1778,12 +2010,18 @@ export async function deleteTenderDocument(
         TENDER_DOC_CATEGORY_LABELS[docMeta.category] || docMeta.category,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(docMeta.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? docMeta.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        docMeta.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(docMeta.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         name: docMeta.name,
@@ -1805,7 +2043,7 @@ export async function deleteTenderDocument(
       orderedChunks.forEach((chunkItem, idx) => {
         const chunkRef = doc(db, 'recycleBin', trashId, 'chunks', `c_${idx}`);
         copyBatch.set(chunkRef, {
-          ownerId: workspaceOwnerId,
+          ownerId: effectiveDocOwnerId,
           docId: trashId,
           index: chunkItem.data.index ?? idx,
           data: chunkItem.data.data,
@@ -1816,14 +2054,12 @@ export async function deleteTenderDocument(
       });
       await copyBatch.commit();
 
-      const delBatch = writeBatch(db);
-      orderedChunks.forEach((chunkItem) => delBatch.delete(chunkItem.ref));
-      await delBatch.commit();
+      await deleteRefsInBatches(orderedChunks.map((chunkItem) => chunkItem.ref));
     }
 
     await deleteDoc(doc(db, 'tenders', tenderId, 'documents', docMeta.id));
     await safeRecordAuditLog({
-      ownerId: workspaceOwnerId,
+      ownerId: effectiveDocOwnerId,
       tenderId,
       entityType: 'tender_document',
       entityId: docMeta.id,
@@ -1893,7 +2129,8 @@ export function subscribeCompanyVault(
   const path = 'companyVault';
   const q = query(
     collection(db, 'companyVault'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -1985,9 +2222,10 @@ export async function deleteCompanyVaultDocument(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(docMeta, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(docMeta, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından yüklenen kurumsal evrak silinemez.');
   }
 
@@ -2018,12 +2256,18 @@ export async function deleteCompanyVaultDocument(
         COMPANY_VAULT_CATEGORY_LABELS[docMeta.category] || docMeta.category,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(docMeta.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? docMeta.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        docMeta.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(docMeta.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         name: docMeta.name,
@@ -2109,7 +2353,8 @@ export function subscribeBidProducts(
   const path = 'bidProducts';
   const q = query(
     collection(db, 'bidProducts'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -2238,9 +2483,10 @@ export async function deleteBidProduct(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(product, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(product, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan ürün kartı silinemez.');
   }
 
@@ -2261,12 +2507,18 @@ export async function deleteBidProduct(
         `${product.supplierCompany}${product.stockNumber ? ` · Stok: ${product.stockNumber}` : ''}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(product.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? product.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        product.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(product.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         tenderId: product.tenderId || '',
@@ -2312,7 +2564,8 @@ export function subscribeAccountingCompanies(
   const path = 'accountingCompanies';
   const q = query(
     collection(db, 'accountingCompanies'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(400)
   );
   return onSnapshot(
     q,
@@ -2395,9 +2648,10 @@ export async function deleteAccountingCompany(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(company, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(company, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan cari firma kartı silinemez.');
   }
 
@@ -2418,12 +2672,18 @@ export async function deleteAccountingCompany(
         `${company.taxOffice ? `${company.taxOffice}` : 'Cari Kart'}${company.taxNumber ? ` · VKN: ${company.taxNumber}` : ''}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(company.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? company.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        company.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(company.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         name: company.name,
@@ -2468,7 +2728,8 @@ export function subscribeAccountingEntries(
   const path = 'accountingEntries';
   const q = query(
     collection(db, 'accountingEntries'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -2651,9 +2912,10 @@ export async function deleteAccountingEntry(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(entry, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(entry, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan muhasebe kaydı silinemez.');
   }
 
@@ -2674,12 +2936,18 @@ export async function deleteAccountingEntry(
         `${entry.companyName}${entry.invoiceNo ? ` · Belge: ${entry.invoiceNo}` : ''}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(entry.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? entry.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        entry.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(entry.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         entryType: entry.entryType,
@@ -2740,7 +3008,8 @@ export function subscribeAccountingCheques(
   const path = 'accountingCheques';
   const q = query(
     collection(db, 'accountingCheques'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -2864,9 +3133,10 @@ export async function deleteAccountingCheque(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(cheque, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(cheque, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan çek kaydı silinemez.');
   }
 
@@ -2887,12 +3157,18 @@ export async function deleteAccountingCheque(
         `${cheque.direction === 'alinan' ? 'Alınan Çek' : 'Verilen Çek'} · ${cheque.companyName}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(cheque.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? cheque.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        cheque.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(cheque.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         direction: cheque.direction,
@@ -2943,7 +3219,8 @@ export function subscribeAccountingAccounts(
   const path = 'accountingAccounts';
   const q = query(
     collection(db, 'accountingAccounts'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(100)
   );
   return onSnapshot(
     q,
@@ -3056,9 +3333,9 @@ export async function deleteAccountingAccount(
   currentUid: string,
   workspaceOwnerId: string,
   account: AccountingAccount,
-  options?: { actor?: ActorIdentity; memberIds?: string[] }
+  options?: { actor?: ActorIdentity; memberIds?: string[]; isAdmin?: boolean }
 ): Promise<void> {
-  if (!isOwnRecord(account, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(account, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan hesap kartı silinemez.');
   }
 
@@ -3076,12 +3353,18 @@ export async function deleteAccountingAccount(
       parentTenderCode: '',
       title: clampString(account.name, 200) || 'Kasa / Banka Hesabı',
       subtitle: clampString(`${account.accountType} · ${account.currency}`, 200),
-      createdBy: actor.uid,
-      createdByEmail: clampString(account.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? account.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        account.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(account.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         name: account.name,
@@ -3128,7 +3411,8 @@ export function subscribeAccountingTransfers(
   const path = 'accountingTransfers';
   const q = query(
     collection(db, 'accountingTransfers'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -3189,9 +3473,9 @@ export async function deleteAccountingTransfer(
   currentUid: string,
   workspaceOwnerId: string,
   transfer: AccountingTransfer,
-  options?: { actor?: ActorIdentity; memberIds?: string[] }
+  options?: { actor?: ActorIdentity; memberIds?: string[]; isAdmin?: boolean }
 ): Promise<void> {
-  if (!isOwnRecord(transfer, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(transfer, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan virman kaydı silinemez.');
   }
 
@@ -3209,12 +3493,18 @@ export async function deleteAccountingTransfer(
       parentTenderCode: '',
       title: clampString(`${transfer.fromAccountName} → ${transfer.toAccountName}`, 200) || 'Virman',
       subtitle: clampString(`${transfer.amount} ${transfer.currency} · ${transfer.transferDate}`, 200),
-      createdBy: actor.uid,
-      createdByEmail: clampString(transfer.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? transfer.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        transfer.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(transfer.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         fromAccountId: transfer.fromAccountId,
@@ -3258,7 +3548,8 @@ export function subscribeAccountingRecurring(
   const path = 'accountingRecurring';
   const q = query(
     collection(db, 'accountingRecurring'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -3435,9 +3726,9 @@ export async function deleteAccountingRecurring(
   currentUid: string,
   workspaceOwnerId: string,
   recurring: AccountingRecurring,
-  options?: { actor?: ActorIdentity; memberIds?: string[] }
+  options?: { actor?: ActorIdentity; memberIds?: string[]; isAdmin?: boolean }
 ): Promise<void> {
-  if (!isOwnRecord(recurring, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(recurring, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan düzenli işlem planı silinemez.');
   }
 
@@ -3455,12 +3746,18 @@ export async function deleteAccountingRecurring(
       parentTenderCode: '',
       title: clampString(recurring.title, 200) || 'Düzenli İşlem Planı',
       subtitle: clampString(`${recurring.companyName} · ${recurring.amount} ${recurring.currency}`, 200),
-      createdBy: actor.uid,
-      createdByEmail: clampString(recurring.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? recurring.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        recurring.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(recurring.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         direction: recurring.direction,
@@ -3512,7 +3809,8 @@ export function subscribeAccountingGoals(
   const path = 'accountingGoals';
   const q = query(
     collection(db, 'accountingGoals'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(100)
   );
   return onSnapshot(
     q,
@@ -3605,9 +3903,9 @@ export async function deleteAccountingGoal(
   currentUid: string,
   workspaceOwnerId: string,
   goal: AccountingGoal,
-  options?: { actor?: ActorIdentity; memberIds?: string[] }
+  options?: { actor?: ActorIdentity; memberIds?: string[]; isAdmin?: boolean }
 ): Promise<void> {
-  if (!isOwnRecord(goal, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(goal, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan bütçe/hedef kaydı silinemez.');
   }
 
@@ -3625,12 +3923,18 @@ export async function deleteAccountingGoal(
       parentTenderCode: '',
       title: clampString(goal.title, 200) || 'Bütçe / Hedef',
       subtitle: clampString(`${goal.targetAmount} ${goal.currency}`, 200),
-      createdBy: actor.uid,
-      createdByEmail: clampString(goal.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? goal.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        goal.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(goal.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         goalType: goal.goalType,
@@ -3674,7 +3978,8 @@ export function subscribeProjects(
   const path = 'projects';
   const q = query(
     collection(db, 'projects'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -4522,12 +4827,13 @@ export async function deleteProject(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isProjectManager(project, currentUid)) {
+  if (!options?.isAdmin && !isProjectManager(project, currentUid)) {
     throw new Error('Bu projeyi yalnızca atanmış proje yöneticisi silebilir.');
   }
-  if (!isOwnRecord(project, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(project, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan proje kaydı silinemez.');
   }
 
@@ -4547,11 +4853,13 @@ export async function deleteProject(
     id: d.id,
   }));
 
-  const foreignTx = childTxs.find((tx) => !isOwnRecord(tx, currentUid));
-  if (foreignTx) {
-    throw new Error(
-      `Bu projede başka bir kullanıcı tarafından oluşturulmuş işlem ("${foreignTx.title}") bulunduğu için proje silinemez.`
-    );
+  if (!options?.isAdmin) {
+    const foreignTx = childTxs.find((tx) => !isOwnRecord(tx, currentUid));
+    if (foreignTx) {
+      throw new Error(
+        `Bu projede başka bir kullanıcı tarafından oluşturulmuş işlem ("${foreignTx.title}") bulunduğu için proje silinemez.`
+      );
+    }
   }
 
   try {
@@ -4559,6 +4867,7 @@ export async function deleteProject(
       await deleteProjectTransaction(currentUid, workspaceOwnerId, project, tx, {
         actor,
         memberIds: members,
+        isAdmin: options?.isAdmin,
       });
     }
 
@@ -4574,12 +4883,18 @@ export async function deleteProject(
         `${project.projectCode} · Yönetici: ${formatProjectManagerNames(project)}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(project.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? project.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        project.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(project.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         projectCode: project.projectCode,
@@ -4638,7 +4953,8 @@ export function subscribeProjectTransactions(
   const path = 'projectTransactions';
   const q = query(
     collection(db, 'projectTransactions'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -4794,12 +5110,13 @@ export async function deleteProjectTransaction(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isProjectManager(project, currentUid)) {
+  if (!options?.isAdmin && !isProjectManager(project, currentUid)) {
     throw new Error('Bu projenin işlemlerini yalnızca atanmış proje yöneticisi silebilir.');
   }
-  if (!isOwnRecord(tx, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(tx, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan proje işlemi silinemez.');
   }
 
@@ -4822,12 +5139,18 @@ export async function deleteProjectTransaction(
         }`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(tx.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? tx.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        tx.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(tx.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         projectId: tx.projectId,
@@ -4976,7 +5299,8 @@ export function subscribeSalesQuotes(
   const path = 'salesQuotes';
   const q = query(
     collection(db, 'salesQuotes'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -5085,9 +5409,10 @@ export async function deleteSalesQuote(
   options?: {
     actor?: ActorIdentity;
     memberIds?: string[];
+    isAdmin?: boolean;
   }
 ): Promise<void> {
-  if (!isOwnRecord(quote, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(quote, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan teklif/proforma silinemez.');
   }
 
@@ -5108,12 +5433,18 @@ export async function deleteSalesQuote(
         `${SALES_QUOTE_DOC_TYPE_LABELS[quote.docType] || quote.docType} · ${quote.customerName}`,
         200
       ),
-      createdBy: actor.uid,
-      createdByEmail: clampString(quote.createdByEmail || actor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      createdBy: sanitizeSafeId(
+        options?.isAdmin ? quote.createdBy || actor.uid : actor.uid,
+        actor.uid
+      ),
+      createdByEmail: clampString(
+        quote.createdByEmail || actor.email || 'admin@local',
+        SCHEMA_LIMITS.EMAIL_MAX
+      ),
       createdByName: clampString(quote.createdByName || actor.displayName, 100),
-      deletedBy: actor.uid,
-      deletedByEmail: actor.email,
-      deletedByName: actor.displayName,
+      deletedBy: sanitizeSafeId(actor.uid, currentUid),
+      deletedByEmail: clampString(actor.email || 'admin@local', SCHEMA_LIMITS.EMAIL_MAX),
+      deletedByName: clampString(actor.displayName, 100) || 'Kullanıcı',
       deletedAt: serverTimestamp(),
       payload: {
         quoteNumber: quote.quoteNumber,
@@ -5213,7 +5544,8 @@ export function subscribeTenderPricingSheets(
   const path = 'tenderPricingSheets';
   const q = query(
     collection(db, 'tenderPricingSheets'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -5321,9 +5653,10 @@ export async function saveTenderPricingSheet(
 
 export async function deleteTenderPricingSheet(
   currentUid: string,
-  sheet: TenderPricingSheet
+  sheet: TenderPricingSheet,
+  options?: { isAdmin?: boolean }
 ): Promise<void> {
-  if (!isOwnRecord(sheet, currentUid)) {
+  if (!options?.isAdmin && !isOwnRecord(sheet, currentUid)) {
     throw new Error('Başka bir kullanıcı tarafından oluşturulan fiyat çalışması silinemez.');
   }
   const path = `tenderPricingSheets/${sheet.id}`;
@@ -5343,7 +5676,8 @@ export function subscribeRecycleBin(
   const path = 'recycleBin';
   const q = query(
     collection(db, 'recycleBin'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(250)
   );
   return onSnapshot(
     q,
@@ -5395,30 +5729,65 @@ export async function downloadRecycleBinBlob(
 export async function permanentlyDeleteRecycleBinItem(
   currentUid: string,
   workspaceOwnerId: string,
-  item: RecycleBinItem
+  item: RecycleBinItem,
+  options?: { isAdmin?: boolean }
 ): Promise<void> {
-  if (item.deletedBy !== currentUid) {
+  if (!options?.isAdmin && item.deletedBy !== currentUid) {
     throw new Error('Geri dönüşüm kutusundan kalıcı silme işlemini yalnızca kaydı silen kullanıcı yapabilir.');
   }
 
   const path = `recycleBin/${item.id}`;
   try {
-    if (item.chunkCount > 0) {
-      const chunksSnap = await getDocs(
-        query(
-          collection(db, 'recycleBin', item.id, 'chunks'),
-          ownerOrMemberFilter(currentUid, workspaceOwnerId)
-        )
-      );
-      if (!chunksSnap.empty) {
-        const batch = writeBatch(db);
-        chunksSnap.docs.forEach((c) => batch.delete(c.ref));
-        await batch.commit();
-      }
+    const chunksCol = collection(db, 'recycleBin', item.id, 'chunks');
+    const chunksSnap = await getDocs(
+      options?.isAdmin
+        ? chunksCol
+        : query(chunksCol, ownerOrMemberFilter(currentUid, workspaceOwnerId))
+    );
+    if (!chunksSnap.empty) {
+      await deleteRefsInBatches(chunksSnap.docs.map((c) => c.ref));
     }
     await deleteDoc(doc(db, 'recycleBin', item.id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function emptyRecycleBin(
+  currentUid: string,
+  workspaceOwnerId: string,
+  items: RecycleBinItem[],
+  options?: { isAdmin?: boolean }
+): Promise<number> {
+  if (!options?.isAdmin) {
+    throw new Error('Geri dönüşüm kutusunu tamamen boşaltma yetkisi yalnızca yöneticilere aittir.');
+  }
+
+  let deletedCount = 0;
+  try {
+    const trashSnap = await getDocs(
+      query(collection(db, 'recycleBin'), where('ownerId', '==', workspaceOwnerId))
+    );
+    const idSet = new Set<string>(items.map((it) => it.id));
+    trashSnap.docs.forEach((d) => idSet.add(d.id));
+
+    const chunkRefs: DocumentReference[] = [];
+    const itemRefs: DocumentReference[] = [];
+    for (const id of idSet) {
+      try {
+        const chunksSnap = await getDocs(collection(db, 'recycleBin', id, 'chunks'));
+        chunksSnap.docs.forEach((c) => chunkRefs.push(c.ref));
+      } catch (err) {
+        if (isQuotaExceededError(err)) throw err;
+      }
+      itemRefs.push(doc(db, 'recycleBin', id));
+    }
+
+    deletedCount += await deleteRefsInBatches(chunkRefs);
+    deletedCount += await deleteRefsInBatches(itemRefs);
+    return deletedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'recycleBin');
   }
 }
 
@@ -5428,9 +5797,10 @@ export async function restoreRecycleBinItem(
   item: RecycleBinItem,
   actor: ActorIdentity,
   existingTenders: Tender[],
-  memberIds?: string[]
+  memberIds?: string[],
+  options?: { isAdmin?: boolean }
 ): Promise<void> {
-  if (item.deletedBy !== currentUid) {
+  if (!options?.isAdmin && item.deletedBy !== currentUid) {
     throw new Error('Geri yükleme işlemini yalnızca kaydı silen kullanıcı yapabilir.');
   }
 
@@ -5470,7 +5840,7 @@ export async function restoreRecycleBinItem(
           SCHEMA_LIMITS.AUTHORITY_MAX
         ),
         tenderDate: String(p.tenderDate || getTodayDateStr()),
-        tenderTime: String(p.tenderTime || '10:00'),
+        tenderTime: normalizeTenderTime(String(p.tenderTime || '10:00')),
         location: clampString(String(p.location || ''), SCHEMA_LIMITS.LOCATION_MAX),
         procurementType: String(p.procurementType || 'acik_ihale'),
         estimatedAmount: Math.max(0, Number(p.estimatedAmount) || 0),
@@ -5479,6 +5849,12 @@ export async function restoreRecycleBinItem(
         status: String(p.status || 'hazirlik'),
         notes: clampString(String(p.notes || ''), SCHEMA_LIMITS.NOTES_MAX),
         checklist: (p.checklist as TenderChecklist) || { ...DEFAULT_CHECKLIST },
+        winnerCompany: clampString(String(p.winnerCompany || ''), SCHEMA_LIMITS.WINNER_COMPANY_MAX),
+        winningPrice: Math.max(0, Number(p.winningPrice) || 0),
+        winningCurrency: String(p.winningCurrency || ''),
+        lossReason: String(p.lossReason || ''),
+        lossDetail: clampString(String(p.lossDetail || ''), SCHEMA_LIMITS.LOSS_DETAIL_MAX),
+        resultDate: clampString(String(p.resultDate || ''), 10),
         memberIds: members,
         ...creatorFields,
         createdAt: serverTimestamp(),
@@ -6232,7 +6608,8 @@ export function subscribeTenderAnalyses(
 
   const q = query(
     collection(db, 'tenders', tenderId, 'analyses'),
-    where('ownerId', '==', workspaceOwnerId)
+    where('ownerId', '==', workspaceOwnerId),
+    limit(50)
   );
 
   return onSnapshot(
@@ -6541,12 +6918,32 @@ export async function upsertWorkspaceMemberSummary(
 async function safeSyncWorkspaceMemberCard(authDoc: UserAuthorization): Promise<void> {
   if (!authDoc.uid || !authDoc.workspaceOwnerId) return;
   try {
+    const memberRef = doc(db, 'workspaceMembers', authDoc.uid);
+    const existingSnap = await getDoc(memberRef);
+    const nextName = clampString(authDoc.displayName || 'Kullanıcı', 100) || 'Kullanıcı';
+    const nextDept = clampString(authDoc.department || '', SCHEMA_LIMITS.DEPARTMENT_MAX);
+
+    if (existingSnap.exists()) {
+      // Only workspace admins can update existing workspaceMembers docs per Firestore rules
+      if (authDoc.role !== 'admin') return;
+      const existing = existingSnap.data() as WorkspaceMemberSummary;
+      if (
+        existing.ownerId === authDoc.workspaceOwnerId &&
+        (existing.displayName || '') === nextName &&
+        (existing.department || '') === nextDept &&
+        existing.role === authDoc.role &&
+        existing.status === authDoc.status
+      ) {
+        return;
+      }
+    }
+
     await upsertWorkspaceMemberSummary(
       {
         uid: authDoc.uid,
         ownerId: authDoc.workspaceOwnerId,
-        displayName: authDoc.displayName || 'Kullanıcı',
-        department: authDoc.department || '',
+        displayName: nextName,
+        department: nextDept,
         role: authDoc.role,
         status: authDoc.status,
       },
@@ -6563,28 +6960,57 @@ async function safeSyncWorkspaceMemberCard(authDoc: UserAuthorization): Promise<
 export async function syncAllWorkspaceMembersDirectory(
   workspaceOwnerId: string,
   usersList: UserAuthorization[],
-  activeMemberUids: string[]
+  activeMemberUids: string[],
+  existingDirectory?: WorkspaceMemberSummary[]
 ): Promise<number> {
   const members = buildMemberIds(workspaceOwnerId, activeMemberUids);
+  const existingMap = new Map<string, WorkspaceMemberSummary>();
+  if (existingDirectory) {
+    for (const item of existingDirectory) {
+      if (item && item.uid) existingMap.set(item.uid, item);
+    }
+  }
+
   let synced = 0;
   for (const u of usersList) {
     const owner = u.workspaceOwnerId || (u.uid === workspaceOwnerId ? workspaceOwnerId : '');
     if (owner !== workspaceOwnerId) continue;
+
+    const nextName = clampString(u.displayName || 'Kullanıcı', 100) || 'Kullanıcı';
+    const nextDept = clampString(u.department || '', SCHEMA_LIMITS.DEPARTMENT_MAX);
+    const targetMembers = buildMemberIds(workspaceOwnerId, members, u.uid);
+    const existing = existingMap.get(u.uid);
+
+    if (
+      existing &&
+      existing.ownerId === workspaceOwnerId &&
+      (existing.displayName || '') === nextName &&
+      (existing.department || '') === nextDept &&
+      existing.role === u.role &&
+      existing.status === u.status &&
+      sameStringArray(existing.memberIds, targetMembers)
+    ) {
+      continue;
+    }
+
     try {
       await upsertWorkspaceMemberSummary(
         {
           uid: u.uid,
           ownerId: workspaceOwnerId,
-          displayName: u.displayName || 'Kullanıcı',
-          department: u.department || '',
+          displayName: nextName,
+          department: nextDept,
           role: u.role,
           status: u.status,
         },
         members
       );
       synced += 1;
-    } catch {
-      // Skip individual sync error
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw err;
+      }
+      // Skip individual non-quota sync error
     }
   }
   return synced;
@@ -6598,7 +7024,8 @@ export function subscribeWorkspaceMembers(
   const path = 'workspaceMembers';
   const q = query(
     collection(db, 'workspaceMembers'),
-    ownerOrMemberFilter(currentUid, workspaceOwnerId)
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -6625,4 +7052,534 @@ export function subscribeWorkspaceMembers(
     },
     (error) => handleFirestoreError(error, OperationType.LIST, path)
   );
+}
+
+// =========================================================================
+// 10. Silme Onay Talepleri (Delete Requests — Yönetici Onaylı Silme Akışı)
+// =========================================================================
+
+export function subscribeDeleteRequests(
+  currentUid: string,
+  workspaceOwnerId: string,
+  onData: (requests: DeleteRequest[]) => void
+) {
+  const path = 'deleteRequests';
+  const q = query(
+    collection(db, 'deleteRequests'),
+    ownerOrMemberFilter(currentUid, workspaceOwnerId),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: DeleteRequest[] = snap.docs.map((d) => ({
+        ...(d.data() as Omit<DeleteRequest, 'id'>),
+        id: d.id,
+      }));
+      items.sort((a, b) => {
+        if (a.status !== b.status) {
+          if (a.status === 'pending') return -1;
+          if (b.status === 'pending') return 1;
+        }
+        const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds || 0;
+        return bSec - aSec;
+      });
+      onData(items);
+    },
+    (error) => {
+      console.warn(
+        '[DeleteRequests] Silme onay talepleri okunamadı:',
+        path,
+        error instanceof Error ? error.message : String(error)
+      );
+      onData([]);
+    }
+  );
+}
+
+export async function createDeleteRequest(params: {
+  workspaceOwnerId: string;
+  entityType: DeleteRequestEntityType;
+  entityId: string;
+  parentTenderId?: string;
+  parentTenderCode?: string;
+  entityTitle: string;
+  entitySubtitle?: string;
+  reason?: string;
+  actor?: ActorIdentity;
+  memberIds?: string[];
+}): Promise<string> {
+  const requestId = makeSafeId('dr');
+  const path = `deleteRequests/${requestId}`;
+  const resolvedActor = resolveActor(params.actor);
+  const members = buildMemberIds(params.workspaceOwnerId, params.memberIds);
+  const cleanTitle = clampString(params.entityTitle, 200) || 'Kayıt';
+  const cleanReason = clampString(
+    params.reason || '',
+    SCHEMA_LIMITS.DELETE_REQUEST_REASON_MAX
+  );
+
+  try {
+    await setDoc(doc(db, 'deleteRequests', requestId), {
+      ownerId: params.workspaceOwnerId,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      parentTenderId: clampString(params.parentTenderId || '', 128),
+      parentTenderCode: clampString(params.parentTenderCode || '', 64),
+      entityTitle: cleanTitle,
+      entitySubtitle: clampString(params.entitySubtitle || '', 200),
+      reason: cleanReason,
+      status: 'pending',
+      requestedBy: resolvedActor.uid,
+      requestedByEmail: clampString(resolvedActor.email, SCHEMA_LIMITS.EMAIL_MAX),
+      requestedByName: clampString(resolvedActor.displayName, 100) || 'Kullanıcı',
+      reviewedBy: '',
+      reviewedByName: '',
+      reviewNote: '',
+      reviewedAt: null,
+      memberIds: members,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const entityLabel =
+      DELETE_REQUEST_ENTITY_LABELS[params.entityType] || 'Kayıt';
+    await safeRecordAuditLog({
+      ownerId: params.workspaceOwnerId,
+      tenderId:
+        params.entityType === 'tender'
+          ? params.entityId
+          : params.parentTenderId || '',
+      entityType: params.entityType,
+      entityId: params.entityId,
+      entityTitle: cleanTitle,
+      action: 'delete_request_create',
+      summary: `${resolvedActor.displayName} tarafından "${clampString(
+        cleanTitle,
+        100
+      )}" (${entityLabel}) için yönetici silme onayı talep edildi.${
+        cleanReason ? ` Neden: ${clampString(cleanReason, 100)}` : ''
+      }`,
+      changes: cleanReason
+        ? [
+            {
+              field: 'reason',
+              label: 'Talep Nedeni',
+              oldValue: '-',
+              newValue: clampString(cleanReason, 240),
+            },
+          ]
+        : [],
+      actor: resolvedActor,
+      memberIds: members,
+    });
+
+    return requestId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function approveDeleteRequest(params: {
+  currentUid: string;
+  workspaceOwnerId: string;
+  request: DeleteRequest;
+  targetTender?: Tender | null;
+  targetTenderDoc?: TenderDocument | null;
+  targetVaultDoc?: CompanyVaultDocument | null;
+  actor?: ActorIdentity;
+  canManageProducts?: boolean;
+  reviewNote?: string;
+  memberIds?: string[];
+}): Promise<void> {
+  const { currentUid, workspaceOwnerId, request } = params;
+  const resolvedActor = resolveActor(params.actor);
+  const members = buildMemberIds(workspaceOwnerId, params.memberIds || request.memberIds);
+
+  if (request.entityType === 'tender') {
+    let target = params.targetTender || null;
+    if (!target) {
+      const snap = await getDoc(doc(db, 'tenders', request.entityId));
+      if (snap.exists()) {
+        target = { ...(snap.data() as Omit<Tender, 'id'>), id: snap.id };
+      }
+    }
+    if (target) {
+      await deleteTender(currentUid, workspaceOwnerId, target, {
+        canManageProducts: params.canManageProducts,
+        actor: resolvedActor,
+        memberIds: members,
+        isAdmin: true,
+      });
+    }
+  } else if (request.entityType === 'tender_document') {
+    const parentTenderId = request.parentTenderId;
+    if (parentTenderId) {
+      let targetDoc = params.targetTenderDoc || null;
+      if (!targetDoc) {
+        const snap = await getDoc(
+          doc(db, 'tenders', parentTenderId, 'documents', request.entityId)
+        );
+        if (snap.exists()) {
+          targetDoc = { ...(snap.data() as Omit<TenderDocument, 'id'>), id: snap.id };
+        }
+      }
+      if (targetDoc) {
+        await deleteTenderDocument(currentUid, workspaceOwnerId, parentTenderId, targetDoc, {
+          actor: resolvedActor,
+          parentTenderCode: request.parentTenderCode,
+          memberIds: members,
+          isAdmin: true,
+        });
+      }
+    }
+  } else if (request.entityType === 'company_vault') {
+    let targetVault = params.targetVaultDoc || null;
+    if (!targetVault) {
+      const snap = await getDoc(doc(db, 'companyVault', request.entityId));
+      if (snap.exists()) {
+        targetVault = {
+          ...(snap.data() as Omit<CompanyVaultDocument, 'id'>),
+          id: snap.id,
+        };
+      }
+    }
+    if (targetVault) {
+      await deleteCompanyVaultDocument(currentUid, workspaceOwnerId, targetVault, {
+        actor: resolvedActor,
+        memberIds: members,
+        isAdmin: true,
+      });
+    }
+  }
+
+  const path = `deleteRequests/${request.id}`;
+  const cleanNote = clampString(
+    params.reviewNote || '',
+    SCHEMA_LIMITS.DELETE_REQUEST_REASON_MAX
+  );
+  try {
+    await updateDoc(doc(db, 'deleteRequests', request.id), {
+      status: 'approved',
+      reviewedBy: resolvedActor.uid,
+      reviewedByName: clampString(resolvedActor.displayName, 100) || 'Yönetici',
+      reviewNote: cleanNote,
+      reviewedAt: serverTimestamp(),
+      memberIds: members,
+      updatedAt: serverTimestamp(),
+    });
+
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId:
+        request.entityType === 'tender'
+          ? request.entityId
+          : request.parentTenderId || '',
+      entityType: request.entityType,
+      entityId: request.entityId,
+      entityTitle: request.entityTitle,
+      action: 'delete_request_approve',
+      summary: `${resolvedActor.displayName} yönetici onayı ile ${request.requestedByName} kullanıcısının "${clampString(
+        request.entityTitle,
+        90
+      )}" silme talebini onayladı.`,
+      changes: [
+        {
+          field: 'deleteRequestStatus',
+          label: 'Silme Talebi',
+          oldValue: 'Yönetici Onayı Bekliyor',
+          newValue: 'Onaylandı ve Geri Dönüşüm Kutusuna Taşındı',
+        },
+      ],
+      actor: resolvedActor,
+      memberIds: members,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectDeleteRequest(params: {
+  workspaceOwnerId: string;
+  request: DeleteRequest;
+  actor?: ActorIdentity;
+  reviewNote?: string;
+  memberIds?: string[];
+}): Promise<void> {
+  const { workspaceOwnerId, request } = params;
+  const resolvedActor = resolveActor(params.actor);
+  const members = buildMemberIds(workspaceOwnerId, params.memberIds || request.memberIds);
+  const path = `deleteRequests/${request.id}`;
+  const cleanNote = clampString(
+    params.reviewNote || '',
+    SCHEMA_LIMITS.DELETE_REQUEST_REASON_MAX
+  );
+
+  try {
+    await updateDoc(doc(db, 'deleteRequests', request.id), {
+      status: 'rejected',
+      reviewedBy: resolvedActor.uid,
+      reviewedByName: clampString(resolvedActor.displayName, 100) || 'Yönetici',
+      reviewNote: cleanNote,
+      reviewedAt: serverTimestamp(),
+      memberIds: members,
+      updatedAt: serverTimestamp(),
+    });
+
+    await safeRecordAuditLog({
+      ownerId: workspaceOwnerId,
+      tenderId:
+        request.entityType === 'tender'
+          ? request.entityId
+          : request.parentTenderId || '',
+      entityType: request.entityType,
+      entityId: request.entityId,
+      entityTitle: request.entityTitle,
+      action: 'delete_request_reject',
+      summary: `${resolvedActor.displayName}, ${request.requestedByName} kullanıcısının "${clampString(
+        request.entityTitle,
+        90
+      )}" silme talebini reddetti.`,
+      changes: [
+        {
+          field: 'deleteRequestStatus',
+          label: 'Silme Talebi',
+          oldValue: 'Yönetici Onayı Bekliyor',
+          newValue: cleanNote ? `Reddedildi (${clampString(cleanNote, 120)})` : 'Reddedildi',
+        },
+      ],
+      actor: resolvedActor,
+      memberIds: members,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// =========================================================================
+// 11. Yönetici Toplu İhale Silme & Veritabanı Sıfırlama (Admin Bulk Purge)
+// =========================================================================
+
+export interface BulkPurgeResult {
+  deletedTenders: number;
+  deletedSubdocs: number;
+  deletedPricingSheets: number;
+  deletedTrash: number;
+  deletedDeleteRequests: number;
+  deletedOtherDocs: number;
+}
+
+export async function purgeAllTenders(params: {
+  currentUid: string;
+  workspaceOwnerId: string;
+  knownTenders: Tender[];
+  isAdmin: boolean;
+  includeTrashTenders?: boolean;
+  onProgress?: (msg: string) => void;
+}): Promise<BulkPurgeResult> {
+  if (!params.isAdmin) {
+    throw new Error('Bu işlem yalnızca sistem yöneticisi tarafından yapılabilir.');
+  }
+
+  const result: BulkPurgeResult = {
+    deletedTenders: 0,
+    deletedSubdocs: 0,
+    deletedPricingSheets: 0,
+    deletedTrash: 0,
+    deletedDeleteRequests: 0,
+    deletedOtherDocs: 0,
+  };
+
+  try {
+    params.onProgress?.('Kayıtlı ihaleler taranıyor…');
+    const tenderMap = new Map<string, Pick<Tender, 'id' | 'ownerId'>>();
+    for (const t of params.knownTenders) {
+      tenderMap.set(t.id, { id: t.id, ownerId: t.ownerId || params.workspaceOwnerId });
+    }
+
+    const wsSnap = await getDocs(
+      query(collection(db, 'tenders'), where('ownerId', '==', params.workspaceOwnerId))
+    );
+    wsSnap.docs.forEach((d) => {
+      const data = d.data() as Partial<Tender>;
+      tenderMap.set(d.id, { id: d.id, ownerId: data.ownerId || params.workspaceOwnerId });
+    });
+
+    // Bootstrap / multi-owner recovery: attempt full collection list if allowed by rules
+    try {
+      const allSnap = await getDocs(collection(db, 'tenders'));
+      allSnap.docs.forEach((d) => {
+        const data = d.data() as Partial<Tender>;
+        if (!tenderMap.has(d.id)) {
+          tenderMap.set(d.id, { id: d.id, ownerId: data.ownerId || params.workspaceOwnerId });
+        }
+      });
+    } catch {
+      // Non-bootstrap admins only see their workspace ownerId tenders
+    }
+
+    const targets = Array.from(tenderMap.values());
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      params.onProgress?.(`İhaleler kalıcı siliniyor (${i + 1}/${targets.length})…`);
+      const subRes = await permanentlyPurgeSingleTender(
+        params.currentUid,
+        params.workspaceOwnerId,
+        target,
+        { isAdmin: true, canManageProducts: true }
+      );
+      result.deletedTenders += 1;
+      result.deletedSubdocs += subRes.deletedSubdocs;
+      result.deletedPricingSheets += subRes.deletedPricingSheets;
+    }
+
+    // Delete any remaining tenderPricingSheets in workspace
+    params.onProgress?.('İhale fiyat çalışmaları temizleniyor…');
+    const pricingSnap = await getDocs(
+      query(collection(db, 'tenderPricingSheets'), where('ownerId', '==', params.workspaceOwnerId))
+    );
+    if (!pricingSnap.empty) {
+      result.deletedPricingSheets += await deleteRefsInBatches(
+        pricingSnap.docs.map((d) => d.ref)
+      );
+    }
+
+    // Unlink any bidProducts still pointing to a tenderId
+    const linkedProductsSnap = await getDocs(
+      query(collection(db, 'bidProducts'), where('ownerId', '==', params.workspaceOwnerId))
+    );
+    const linkedToClear = linkedProductsSnap.docs.filter((d) => {
+      const tid = (d.data() as { tenderId?: string }).tenderId;
+      return Boolean(tid);
+    });
+    if (linkedToClear.length > 0) {
+      await commitInChunks(
+        linkedToClear.map((p) => ({
+          ref: p.ref,
+          data: {
+            tenderId: '',
+            tenderTrackingCode: '',
+            updatedAt: serverTimestamp(),
+          },
+        }))
+      );
+    }
+
+    if (params.includeTrashTenders !== false) {
+      params.onProgress?.('Çöp kutusu ve silme talepleri temizleniyor…');
+      const trashSnap = await getDocs(
+        query(collection(db, 'recycleBin'), where('ownerId', '==', params.workspaceOwnerId))
+      );
+      const tenderTrashDocs = trashSnap.docs.filter((d) => {
+        const et = (d.data() as { entityType?: string }).entityType;
+        return et === 'tender' || et === 'tender_document';
+      });
+      const trashChunkRefs: DocumentReference[] = [];
+      for (const td of tenderTrashDocs) {
+        try {
+          const cs = await getDocs(collection(db, 'recycleBin', td.id, 'chunks'));
+          cs.docs.forEach((c) => trashChunkRefs.push(c.ref));
+        } catch (err) {
+          if (isQuotaExceededError(err)) throw err;
+        }
+      }
+      result.deletedSubdocs += await deleteRefsInBatches(trashChunkRefs);
+      result.deletedTrash += await deleteRefsInBatches(tenderTrashDocs.map((d) => d.ref));
+
+      const reqSnap = await getDocs(
+        query(collection(db, 'deleteRequests'), where('ownerId', '==', params.workspaceOwnerId))
+      );
+      const tenderReqDocs = reqSnap.docs.filter((d) => {
+        const et = (d.data() as { entityType?: string }).entityType;
+        return et === 'tender' || et === 'tender_document';
+      });
+      result.deletedDeleteRequests += await deleteRefsInBatches(
+        tenderReqDocs.map((d) => d.ref)
+      );
+    }
+
+    return result;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'tenders');
+  }
+}
+
+export async function purgeEntireWorkspaceDatabase(params: {
+  currentUid: string;
+  workspaceOwnerId: string;
+  knownTenders: Tender[];
+  isAdmin: boolean;
+  onProgress?: (msg: string) => void;
+}): Promise<BulkPurgeResult> {
+  if (!params.isAdmin) {
+    throw new Error('Bu işlem yalnızca sistem yöneticisi tarafından yapılabilir.');
+  }
+
+  try {
+    const result = await purgeAllTenders({
+      ...params,
+      includeTrashTenders: true,
+    });
+
+    const collectionsWithChunks = ['companyVault', 'recycleBin'] as const;
+    for (const colName of collectionsWithChunks) {
+      params.onProgress?.(`${colName} kayıtları ve dosya parçaları siliniyor…`);
+      const snap = await getDocs(
+        query(collection(db, colName), where('ownerId', '==', params.workspaceOwnerId))
+      );
+      const chunkRefs: DocumentReference[] = [];
+      for (const docItem of snap.docs) {
+        try {
+          const cSnap = await getDocs(collection(db, colName, docItem.id, 'chunks'));
+          cSnap.docs.forEach((c) => chunkRefs.push(c.ref));
+        } catch (err) {
+          if (isQuotaExceededError(err)) throw err;
+        }
+      }
+      result.deletedSubdocs += await deleteRefsInBatches(chunkRefs);
+      const deletedCount = await deleteRefsInBatches(snap.docs.map((d) => d.ref));
+      if (colName === 'recycleBin') {
+        result.deletedTrash += deletedCount;
+      } else {
+        result.deletedOtherDocs += deletedCount;
+      }
+    }
+
+    const simpleCollections = [
+      'bidProducts',
+      'accountingCompanies',
+      'accountingEntries',
+      'accountingCheques',
+      'accountingAccounts',
+      'accountingTransfers',
+      'accountingRecurring',
+      'accountingGoals',
+      'projects',
+      'projectTransactions',
+      'salesQuotes',
+      'tenderPricingSheets',
+      'deleteRequests',
+      'auditLogs',
+    ] as const;
+
+    for (const colName of simpleCollections) {
+      params.onProgress?.(`${colName} kayıtları temizleniyor…`);
+      const snap = await getDocs(
+        query(collection(db, colName), where('ownerId', '==', params.workspaceOwnerId))
+      );
+      if (!snap.empty) {
+        const count = await deleteRefsInBatches(snap.docs.map((d) => d.ref));
+        if (colName === 'deleteRequests') {
+          result.deletedDeleteRequests += count;
+        } else {
+          result.deletedOtherDocs += count;
+        }
+      }
+    }
+
+    return result;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'workspace');
+  }
 }

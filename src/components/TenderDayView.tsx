@@ -6,9 +6,12 @@ import {
   Copy,
   Eye,
   MapPin,
+  ShieldAlert,
   ShieldCheck,
   Square,
+  Trash2,
   Upload,
+  User as UserIcon,
   Zap,
   FolderCheck,
   Clock,
@@ -18,6 +21,8 @@ import {
   CHECKLIST_ITEMS,
   COMPANY_VAULT_CATEGORY_LABELS,
   CompanyVaultDocument,
+  DeleteRequest,
+  isOwnRecord,
   TENDER_DOC_CATEGORY_LABELS,
   Tender,
   TenderChecklist,
@@ -28,12 +33,14 @@ import {
   formatBytes,
   formatCurrency,
   formatTurkishDate,
+  formatTurkishTimestamp,
   getDaysBetweenDates,
   getDaysDifference,
   getRelativeDayLabel,
   getTodayDateStr,
 } from '../lib/trackingAndCalendar';
 import {
+  deleteTenderDocument,
   downloadCompanyVaultBlob,
   downloadTenderDocumentBlob,
   subscribeTenderDocuments,
@@ -41,6 +48,7 @@ import {
   uploadTenderDocument,
 } from '../services/firestoreService';
 import { PreviewTarget } from './DocumentPreviewModal';
+import { DeleteRequestTarget } from './DeleteRequestModal';
 
 interface TenderDayViewProps {
   uid: string;
@@ -52,8 +60,11 @@ interface TenderDayViewProps {
   initialTenderId?: string | null;
   canEditTender?: boolean;
   canManageVault?: boolean;
+  isAdmin?: boolean;
+  deleteRequests?: DeleteRequest[];
   onPreview: (target: PreviewTarget) => void;
   onSelectTenderDetail: (tender: Tender) => void;
+  onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
 export const TenderDayView: React.FC<TenderDayViewProps> = ({
@@ -66,8 +77,11 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
   initialTenderId,
   canEditTender = true,
   canManageVault = true,
+  isAdmin = false,
+  deleteRequests = [],
   onPreview,
   onSelectTenderDetail,
+  onRequestDelete,
 }) => {
   const todayStr = getTodayDateStr();
   const activeTenders = tenders.filter((t) => t.status !== 'iptal');
@@ -84,6 +98,7 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [quickCategory, setQuickCategory] = useState<TenderDocCategory>('teklif_mektubu');
+  const [actionError, setActionError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => new Date());
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -162,26 +177,34 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
   };
 
   const handleToggleChecklist = async (key: keyof TenderChecklist) => {
-    if (isLocked || !canEditTender) return;
-    await updateTenderChecklist(
-      selectedTender.id,
-      {
-        ...selectedTender.checklist,
-        [key]: !selectedTender.checklist[key],
-      },
-      {
-        workspaceOwnerId,
-        previousTender: selectedTender,
-        actor,
-        memberIds,
-      }
-    );
+    if (!isAdmin && (isLocked || !canEditTender)) return;
+    setActionError(null);
+    try {
+      await updateTenderChecklist(
+        selectedTender.id,
+        {
+          ...selectedTender.checklist,
+          [key]: !selectedTender.checklist[key],
+        },
+        {
+          workspaceOwnerId,
+          previousTender: selectedTender,
+          actor,
+          memberIds,
+        }
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Kontrol listesi güncellenemedi.'
+      );
+    }
   };
 
   const handleQuickUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !canManageVault) return;
+    if (!file || (!isAdmin && !canManageVault)) return;
     setUploading(true);
+    setActionError(null);
     try {
       await uploadTenderDocument(
         workspaceOwnerId,
@@ -193,6 +216,8 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
         actor
       );
       if (fileRef.current) fileRef.current.value = '';
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Dosya yüklenemedi.');
     } finally {
       setUploading(false);
     }
@@ -230,6 +255,21 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div
+          role="alert"
+          className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-800 font-medium"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-red-700 hover:underline font-semibold cursor-pointer shrink-0"
+          >
+            Kapat
+          </button>
+        </div>
+      )}
       {/* İhale Seçici Bar */}
       <div className="bg-white border border-[#DCE3EC] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs font-semibold text-[#0B2239]">
@@ -277,6 +317,19 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
               {selectedTender.title}
             </h1>
             <p className="text-sm text-slate-300">{selectedTender.authority}</p>
+            <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-0.5">
+              <UserIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
+              <span>
+                Kayıt:{' '}
+                <strong className="text-white font-semibold">
+                  {selectedTender.createdByName || selectedTender.createdByEmail || 'Sistem'}
+                </strong>
+              </span>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {formatTurkishTimestamp(selectedTender.createdAt)}
+              </span>
+            </div>
           </div>
 
           <button
@@ -401,48 +454,129 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-[#DCE3EC]">
-                {tenderDocs.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() =>
-                      onPreview({
-                        name: d.name,
-                        mimeType: d.mimeType,
-                        sizeBytes: d.sizeBytes,
-                        sha256: d.sha256,
-                        categoryLabel: TENDER_DOC_CATEGORY_LABELS[d.category],
-                        loadBlob: () =>
-                          downloadTenderDocumentBlob(
-                            uid,
-                            workspaceOwnerId,
-                            selectedTender.id,
-                            d
-                          ),
-                      })
-                    }
-                    className="w-full min-h-[60px] px-5 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#F3F6FA]/70 transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#0B2239] truncate">
-                        {d.name}
+                {tenderDocs.map((d) => {
+                  const canDeleteDoc = Boolean(
+                    isAdmin || (canManageVault && isOwnRecord(d, uid))
+                  );
+                  const pendingDocReq = deleteRequests.find(
+                    (r) =>
+                      r.entityType === 'tender_document' &&
+                      r.entityId === d.id &&
+                      r.status === 'pending'
+                  );
+
+                  return (
+                    <div
+                      key={d.id}
+                      className="w-full min-h-[60px] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F3F6FA]/70 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#0B2239] truncate">
+                          {d.name}
+                        </div>
+                        <div className="text-xs text-[#4E5D6C] mt-0.5 flex flex-wrap items-center gap-x-2">
+                          <span>{TENDER_DOC_CATEGORY_LABELS[d.category]}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">{formatBytes(d.sizeBytes)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className={d.verified ? 'text-[#007A53] font-semibold' : 'text-amber-700'}>
+                            {d.verified ? 'Onaylı Evrak' : 'Kontrol Bekliyor'}
+                          </span>
+                          {Boolean(d.createdByName || d.createdAt) && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Ekleyen: {d.createdByName || 'Kullanıcı'}
+                                {d.createdAt ? ` · ${formatTurkishTimestamp(d.createdAt)}` : ''}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-[#4E5D6C] mt-0.5 flex flex-wrap items-center gap-x-2">
-                        <span>{TENDER_DOC_CATEGORY_LABELS[d.category]}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{formatBytes(d.sizeBytes)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className={d.verified ? 'text-[#007A53] font-semibold' : 'text-amber-700'}>
-                          {d.verified ? 'Onaylı Evrak' : 'Kontrol Bekliyor'}
-                        </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPreview({
+                              name: d.name,
+                              mimeType: d.mimeType,
+                              sizeBytes: d.sizeBytes,
+                              sha256: d.sha256,
+                              categoryLabel: TENDER_DOC_CATEGORY_LABELS[d.category],
+                              loadBlob: () =>
+                                downloadTenderDocumentBlob(
+                                  uid,
+                                  workspaceOwnerId,
+                                  selectedTender.id,
+                                  d
+                                ),
+                            })
+                          }
+                          className="min-h-[40px] px-3 inline-flex items-center gap-1.5 bg-[#F3F6FA] hover:bg-[#DCE3EC]/60 text-[#0B2239] text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>Aç</span>
+                        </button>
+                        {canDeleteDoc ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setActionError(null);
+                              try {
+                                await deleteTenderDocument(
+                                  uid,
+                                  workspaceOwnerId,
+                                  selectedTender.id,
+                                  d,
+                                  {
+                                    actor,
+                                    parentTenderCode: selectedTender.trackingCode,
+                                    memberIds,
+                                    isAdmin,
+                                  }
+                                );
+                              } catch (err) {
+                                setActionError(
+                                  err instanceof Error ? err.message : 'Doküman silinemedi.'
+                                );
+                              }
+                            }}
+                            aria-label="Dokümanı Sil"
+                            title="Dokümanı Sil"
+                            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center border border-[#DCE3EC] hover:bg-red-50 hover:text-red-700 text-[#4E5D6C] rounded-lg cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : pendingDocReq ? (
+                          <span className="text-[11px] font-medium text-amber-800 px-2 whitespace-nowrap">
+                            Onay Bekliyor
+                          </span>
+                        ) : (
+                          onRequestDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRequestDelete({
+                                  entityType: 'tender_document',
+                                  entityId: d.id,
+                                  entityTitle: d.name,
+                                  entitySubtitle: `${selectedTender.trackingCode} · ${TENDER_DOC_CATEGORY_LABELS[d.category]}`,
+                                  parentTenderId: selectedTender.id,
+                                  parentTenderCode: selectedTender.trackingCode,
+                                })
+                              }
+                              title="Silme Onayı İste"
+                              className="min-h-[40px] px-2.5 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>Silme Onayı İste</span>
+                            </button>
+                          )
+                        )}
                       </div>
                     </div>
-                    <span className="min-h-[40px] px-3 inline-flex items-center gap-1.5 bg-[#F3F6FA] text-[#0B2239] text-xs font-semibold rounded-lg shrink-0">
-                      <Eye className="w-4 h-4" />
-                      <span>Aç</span>
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -574,7 +708,7 @@ export const TenderDayView: React.FC<TenderDayViewProps> = ({
                 <button
                   key={item.key}
                   type="button"
-                  disabled={isLocked || !canEditTender}
+                  disabled={!isAdmin && (isLocked || !canEditTender)}
                   onClick={() => handleToggleChecklist(item.key)}
                   className="w-full min-h-[56px] px-5 py-3.5 flex items-start gap-3.5 text-left hover:bg-[#F3F6FA]/70 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >

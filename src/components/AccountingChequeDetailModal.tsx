@@ -34,6 +34,7 @@ interface AccountingChequeDetailModalProps {
   companies: AccountingCompany[];
   tenders: Tender[];
   currentUid?: string;
+  isAdmin?: boolean;
   canManage?: boolean;
   onClose: () => void;
   onEdit: (cheque: AccountingCheque) => void;
@@ -51,6 +52,7 @@ export const AccountingChequeDetailModal: React.FC<AccountingChequeDetailModalPr
   companies,
   tenders,
   currentUid = '',
+  isAdmin = false,
   canManage = true,
   onClose,
   onEdit,
@@ -99,7 +101,8 @@ export const AccountingChequeDetailModal: React.FC<AccountingChequeDetailModalPr
 
   if (!cheque) return null;
 
-  const canDeleteOwn = canManage && (currentUid ? isOwnRecord(cheque, currentUid) : true);
+  const canDeleteOwn =
+    Boolean(isAdmin) || (canManage && (currentUid ? isOwnRecord(cheque, currentUid) : true));
   const isCompleted =
     cheque.status === 'tahsil_edildi' ||
     cheque.status === 'odendi' ||

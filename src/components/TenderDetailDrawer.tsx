@@ -38,6 +38,7 @@ import {
   TrendingDown,
   FileWarning,
   User as UserIcon,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   ActorIdentity,
@@ -47,6 +48,7 @@ import {
   CHECKLIST_ITEMS,
   COMPANY_VAULT_CATEGORY_LABELS,
   CompanyVaultDocument,
+  DeleteRequest,
   isOwnRecord,
   PROCUREMENT_LABELS,
   Project,
@@ -102,6 +104,7 @@ import {
 } from '../lib/tenderSummaryPdf';
 import { getAuthBearerHeaders } from '../lib/firebase';
 import { PreviewTarget } from './DocumentPreviewModal';
+import { DeleteRequestTarget } from './DeleteRequestModal';
 import { BidProductCard } from './BidProductCard';
 import { BidProductsTable } from './BidProductsTable';
 import { BidProductPrefill } from './BidProductFormModal';
@@ -237,7 +240,7 @@ interface TenderDetailDrawerProps {
   bidProducts: BidProduct[];
   onClose: () => void;
   onEdit: (tender: Tender) => void;
-  onDelete: (tender: Tender) => Promise<void>;
+  onDelete: (tender: Tender, options?: { permanent?: boolean }) => Promise<void>;
   onOpenTenderDay: (tenderId: string) => void;
   onOpenOutcomeModal?: (tender: Tender, presetStatus?: TenderStatus) => void;
   onOpenVault?: () => void;
@@ -254,6 +257,9 @@ interface TenderDetailDrawerProps {
   onOpenProject?: (tenderId: string, existingProject?: Project | null) => void;
   onOpenPricing?: (tenderId: string) => void;
   disableEscClose?: boolean;
+  isAdmin?: boolean;
+  deleteRequests?: DeleteRequest[];
+  onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
 export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
@@ -285,6 +291,9 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   onOpenProject,
   onOpenPricing,
   disableEscClose = false,
+  isAdmin = false,
+  deleteRequests = [],
+  onRequestDelete,
 }) => {
   const [docs, setDocs] = useState<TenderDocument[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -296,6 +305,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingTender, setDeletingTender] = useState(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('summary');
   const [analysisText, setAnalysisText] = useState('');
   const [preferenceNote, setPreferenceNote] = useState('');
@@ -345,6 +355,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
     setConfirmDelete(false);
     setDeleteError(null);
     setDeletingTender(false);
+    setChecklistError(null);
     setUploadError(null);
     setAnalysisMode('summary');
     setAnalysisText('');
@@ -479,6 +490,9 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   if (!tender) return null;
 
   const isLocked = tender.status === 'iptal';
+  const canEditThisTender = Boolean(isAdmin || (!isLocked && permissions.canEditTender));
+  const canManageThisVault = Boolean(isAdmin || permissions.canManageVault);
+  const canManageThisProducts = Boolean(isAdmin || permissions.canManageProducts);
   const checklistDoneCount = CHECKLIST_ITEMS.filter((i) => tender.checklist?.[i.key]).length;
   const tenderBidProducts = bidProducts.filter((p) => p.tenderId === tender.id);
   const vaultExpiryRisks = companyVault
@@ -504,24 +518,36 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   };
 
   const handleToggleChecklist = async (key: keyof TenderChecklist) => {
-    if (isLocked || !permissions.canEditTender) return;
+    if (!canEditThisTender) return;
+    setChecklistError(null);
     const next: TenderChecklist = {
       ...tender.checklist,
       [key]: !tender.checklist[key],
     };
-    await updateTenderChecklist(tender.id, next, {
-      workspaceOwnerId,
-      previousTender: tender,
-      actor,
-      memberIds,
-    });
+    try {
+      await updateTenderChecklist(tender.id, next, {
+        workspaceOwnerId,
+        previousTender: tender,
+        actor,
+        memberIds,
+      });
+    } catch (err) {
+      setChecklistError(
+        err instanceof Error ? err.message : 'Hazırlık kontrol listesi güncellenemedi.'
+      );
+    }
   };
 
-  const canDeleteOwnTender = permissions.canDeleteTender && isOwnRecord(tender, uid);
+  const canDeleteOwnTender = Boolean(
+    isAdmin || (permissions.canDeleteTender && isOwnRecord(tender, uid))
+  );
+  const pendingTenderDeleteReq = deleteRequests.find(
+    (r) => r.entityType === 'tender' && r.entityId === tender.id && r.status === 'pending'
+  );
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !permissions.canManageVault) return;
+    if (!file || !canManageThisVault) return;
     setUploading(true);
     setUploadError(null);
     try {
@@ -1047,7 +1073,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
   };
 
   const handleSaveAnalysisToNotes = async () => {
-    if (isLocked || !permissions.canEditTender) return;
+    if (!canEditThisTender) return;
 
     let addition = '';
     if (analysisMode === 'products' && productAnalysisResult) {
@@ -1166,6 +1192,19 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
               {tender.title}
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">{tender.authority}</p>
+            <div className="text-[11px] text-slate-300 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <UserIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
+              <span>
+                Kayıt:{' '}
+                <strong className="text-white font-semibold">
+                  {tender.createdByName || tender.createdByEmail || 'Sistem'}
+                </strong>
+              </span>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {formatTurkishTimestamp(tender.createdAt)}
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -1250,7 +1289,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             <span>Google Takvim</span>
           </a>
 
-          {!isLocked && permissions.canEditTender && (
+          {canEditThisTender && (
             <button
               type="button"
               onClick={() => onEdit(tender)}
@@ -1261,7 +1300,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             </button>
           )}
 
-          {permissions.canEditTender && onOpenOutcomeModal && (
+          {(isAdmin || permissions.canEditTender) && onOpenOutcomeModal && (
             <button
               type="button"
               onClick={() => onOpenOutcomeModal(tender)}
@@ -1294,7 +1333,15 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             <div className="p-3.5 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg flex items-center gap-3 text-xs text-[#0B2239]">
               <Lock className="w-4 h-4 text-[#4E5D6C] shrink-0" />
               <span>
-                Bu ihale <strong>{STATUS_LABELS[tender.status]}</strong> olarak kapandığı için kayıt alanları değiştirilemez.
+                {isAdmin ? (
+                  <>
+                    Bu ihale <strong>{STATUS_LABELS[tender.status]}</strong> durumundadır. Sistem yöneticisi yetkisiyle tüm alanlara müdahale edebilirsiniz.
+                  </>
+                ) : (
+                  <>
+                    Bu ihale <strong>{STATUS_LABELS[tender.status]}</strong> olarak kapandığı için kayıt alanları değiştirilemez.
+                  </>
+                )}
               </span>
             </div>
           )}
@@ -1567,7 +1614,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                   <button
                     key={item.key}
                     type="button"
-                    disabled={isLocked || !permissions.canEditTender}
+                    disabled={!canEditThisTender}
                     onClick={() => handleToggleChecklist(item.key)}
                     className="w-full min-h-[48px] px-4 py-2.5 flex items-start gap-3 text-left hover:bg-[#F3F6FA]/70 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
@@ -1590,6 +1637,11 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                 );
               })}
             </div>
+            {checklistError && (
+              <p role="alert" className="mt-2 text-xs text-red-700 font-medium">
+                {checklistError}
+              </p>
+            )}
           </div>
 
           {/* Tender Documents Vault */}
@@ -1606,7 +1658,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             </div>
 
             {/* Upload Box */}
-            {permissions.canManageVault && (
+            {canManageThisVault && (
               <div className="p-4 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1679,8 +1731,15 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             ) : (
               <div className="divide-y divide-[#DCE3EC] border border-[#DCE3EC] rounded-lg">
                 {docs.map((d) => {
-                  const canDeleteOwnDoc =
-                    permissions.canManageVault && isOwnRecord(d, uid);
+                  const canDeleteOwnDoc = Boolean(
+                    isAdmin || (permissions.canManageVault && isOwnRecord(d, uid))
+                  );
+                  const pendingDocReq = deleteRequests.find(
+                    (r) =>
+                      r.entityType === 'tender_document' &&
+                      r.entityId === d.id &&
+                      r.status === 'pending'
+                  );
                   return (
                     <div
                       key={d.id}
@@ -1699,15 +1758,22 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                           <span aria-hidden="true">·</span>
                           <button
                             type="button"
-                            disabled={!permissions.canManageVault}
-                            onClick={() =>
-                              toggleTenderDocVerified(tender.id, d.id, !d.verified, {
-                                workspaceOwnerId,
-                                docName: d.name,
-                                actor,
-                                memberIds,
-                              })
-                            }
+                            disabled={!canManageThisVault}
+                            onClick={async () => {
+                              setUploadError(null);
+                              try {
+                                await toggleTenderDocVerified(tender.id, d.id, !d.verified, {
+                                  workspaceOwnerId,
+                                  docName: d.name,
+                                  actor,
+                                  memberIds,
+                                });
+                              } catch (err) {
+                                setUploadError(
+                                  err instanceof Error ? err.message : 'Belge doğrulama durumu güncellenemedi.'
+                                );
+                              }
+                            }}
                             className={`inline-flex items-center gap-1 font-medium cursor-pointer disabled:cursor-not-allowed ${
                               d.verified ? 'text-[#007A53]' : 'text-amber-700'
                             }`}
@@ -1715,10 +1781,13 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                             <ShieldCheck className="w-3.5 h-3.5" />
                             <span>{d.verified ? 'İhale Gününe Hazır' : 'Kontrol Bekliyor'}</span>
                           </button>
-                          {d.createdByName && (
+                          {Boolean(d.createdByName || d.createdAt) && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span>Ekleyen: {d.createdByName}</span>
+                              <span>
+                                Ekleyen: {d.createdByName || 'Kullanıcı'}
+                                {d.createdAt ? ` · ${formatTurkishTimestamp(d.createdAt)}` : ''}
+                              </span>
                             </>
                           )}
                         </div>
@@ -1751,6 +1820,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                                     actor,
                                     parentTenderCode: tender.trackingCode,
                                     memberIds,
+                                    isAdmin,
                                   }
                                 );
                               } catch (err) {
@@ -1764,14 +1834,29 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
+                        ) : pendingDocReq ? (
+                          <span className="text-[11px] font-medium text-amber-800 px-2 whitespace-nowrap">
+                            Onay Bekliyor
+                          </span>
                         ) : (
-                          permissions.canManageVault && (
-                            <span
-                              title="Yalnızca bu dokümanı yükleyen kullanıcı silebilir"
-                              className="inline-flex items-center justify-center min-w-[32px] text-[#868686]"
+                          onRequestDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRequestDelete({
+                                  entityType: 'tender_document',
+                                  entityId: d.id,
+                                  entityTitle: d.name,
+                                  entitySubtitle: `${tender.trackingCode} · ${TENDER_DOC_CATEGORY_LABELS[d.category]}`,
+                                  parentTenderId: tender.id,
+                                  parentTenderCode: tender.trackingCode,
+                                })
+                              }
+                              className="min-h-[44px] px-2.5 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                             >
-                              <Lock className="w-3.5 h-3.5" />
-                            </span>
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>Silme Onayı İste</span>
+                            </button>
                           )
                         )}
                       </div>
@@ -2052,8 +2137,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
 
                 {((analysisMode === 'summary' && analysisResult) ||
                   (analysisMode === 'products' && productAnalysisResult)) &&
-                  !isLocked &&
-                  permissions.canEditTender && (
+                  canEditThisTender && (
                     <button
                       type="button"
                       onClick={handleSaveAnalysisToNotes}
@@ -2808,7 +2892,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                     <span>Fiyat Çalışma</span>
                   </button>
                 )}
-                {permissions.canManageProducts && (
+                {canManageThisProducts && (
                   <button
                     type="button"
                     onClick={() => onNewBidProduct(tender.id)}
@@ -2829,6 +2913,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
               <BidProductsTable
                 products={tenderBidProducts}
                 currentUid={uid}
+                isAdmin={isAdmin}
                 canManage={permissions.canManageProducts}
                 canManageAccounting={canManageAccounting}
                 showTenderColumn={false}
@@ -2845,6 +2930,7 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                     key={product.id}
                     product={product}
                     currentUid={uid}
+                    isAdmin={isAdmin}
                     canManage={permissions.canManageProducts}
                     canManageAccounting={canManageAccounting}
                     onView={onViewBidProduct}
@@ -2915,8 +3001,8 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
             )}
           </div>
 
-          {/* Delete Tender */}
-          {permissions.canDeleteTender && (
+          {/* Delete Tender / Request Approval */}
+          {(canDeleteOwnTender || onRequestDelete) && (
             <div className="pt-4 border-t border-[#DCE3EC] space-y-2.5">
               {deleteError && (
                 <div
@@ -2928,12 +3014,53 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
               )}
 
               {!canDeleteOwnTender ? (
-                <div className="p-3 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg flex items-center gap-2 text-xs text-[#4E5D6C]">
-                  <Lock className="w-4 h-4 shrink-0" />
-                  <span>
-                    Bu ihale kaydı başka bir kullanıcı ({tender.createdByName || tender.createdByEmail || 'ekip üyesi'}) tarafından oluşturulduğu için yalnızca oluşturan kullanıcı silebilir.
-                  </span>
-                </div>
+                pendingTenderDeleteReq ? (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-900">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                    <div>
+                      <div className="font-semibold">
+                        Yönetici Silme Onayı Bekleniyor
+                      </div>
+                      <div className="text-[11px] mt-0.5">
+                        Talep Eden: {pendingTenderDeleteReq.requestedByName} ·{' '}
+                        {formatTurkishTimestamp(pendingTenderDeleteReq.createdAt)}
+                        {pendingTenderDeleteReq.reason
+                          ? ` — "${pendingTenderDeleteReq.reason}"`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-[#F3F6FA] border border-[#DCE3EC] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#4E5D6C]">
+                    <div className="flex items-start gap-2">
+                      <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        {!isOwnRecord(tender, uid)
+                          ? `Bu ihale kaydı ${tender.createdByName || tender.createdByEmail || 'başka bir kullanıcı'} tarafından oluşturulduğu için doğrudan silemezsiniz.`
+                          : 'Bu ihale kaydını silmek için silme yetkiniz bulunmuyor. Yönetici onayına talep gönderebilirsiniz.'}
+                      </span>
+                    </div>
+                    {onRequestDelete && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequestDelete({
+                            entityType: 'tender',
+                            entityId: tender.id,
+                            entityTitle: `${tender.trackingCode} — ${tender.title}`,
+                            entitySubtitle: `${tender.authority} · ${formatTurkishDate(tender.tenderDate)}`,
+                            parentTenderId: tender.id,
+                            parentTenderCode: tender.trackingCode,
+                          })
+                        }
+                        className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-950 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <ShieldAlert className="w-4 h-4 text-amber-700" />
+                        <span>Silme Onayı İste</span>
+                      </button>
+                    )}
+                  </div>
+                )
               ) : (
                 <div className="flex items-center justify-between">
                   {!confirmDelete ? (
@@ -2948,9 +3075,11 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                       Bu İhale Kaydını Geri Dönüşüm Kutusuna Taşı
                     </button>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <span className="text-xs text-red-700 font-medium">
-                        Tüm dokümanlarla birlikte geri dönüşüm kutusuna taşınsın mı?
+                        {isAdmin
+                          ? 'Çöp kutusuna taşınsın mı, yoksa doğrudan kalıcı olarak silinsin mi?'
+                          : 'Tüm dokümanlarla birlikte geri dönüşüm kutusuna taşınsın mı?'}
                       </span>
                       <button
                         type="button"
@@ -2971,8 +3100,31 @@ export const TenderDetailDrawer: React.FC<TenderDetailDrawerProps> = ({
                         }}
                         className="min-h-[40px] px-3 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60"
                       >
-                        {deletingTender ? 'Taşınıyor…' : 'Evet, Sil'}
+                        {deletingTender ? 'Siliniyor…' : isAdmin ? 'Çöpe Taşı' : 'Evet, Sil'}
                       </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          disabled={deletingTender}
+                          onClick={async () => {
+                            setDeletingTender(true);
+                            setDeleteError(null);
+                            try {
+                              await onDelete(tender, { permanent: true });
+                              onClose();
+                            } catch (err) {
+                              setDeleteError(
+                                err instanceof Error ? err.message : 'İhale kaydı kalıcı silinemedi.'
+                              );
+                            } finally {
+                              setDeletingTender(false);
+                            }
+                          }}
+                          className="min-h-[40px] px-3 bg-red-900 hover:bg-red-950 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                        >
+                          {deletingTender ? '…' : 'Kalıcı Sil'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={deletingTender}
