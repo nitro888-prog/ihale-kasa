@@ -746,8 +746,11 @@ describe('Firestore rules parity & tender/pricing permissions', () => {
       "resource != null && 'ownerId' in existing() && isWorkspaceAdmin(existing().ownerId)"
     );
     expect(RULES_TEXT).toContain('function isValidTenderPricingSheetBase(data, requireCreatedAt)');
-    expect(RULES_TEXT).toContain('function hasWorkspacePermissionData(u, workspaceOwnerId, permKey)');
+    expect(RULES_TEXT).toContain('function hasWorkspacePermissionFromUserDoc(workspaceOwnerId, permKey)');
+    expect(RULES_TEXT).toContain('function canCreateTenderInWorkspace(workspaceOwnerId)');
+    expect(RULES_TEXT).toContain('function canEditTenderInWorkspace(workspaceOwnerId, currentStatus)');
     expect(RULES_TEXT).toContain('function canReadTenderData(t)');
+    expect(RULES_TEXT).not.toMatch(/\.get\(/);
     expect(RULES_TEXT).toContain(
       'allow get: if isVerified() && isValidId(tenderId) && (resource == null || isAdminOfExisting()'
     );

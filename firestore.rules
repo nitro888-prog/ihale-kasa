@@ -44,114 +44,196 @@ service cloud.firestore {
       return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function currentUserData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function hasAdminMarker() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    function isActiveUserData(u) {
-      return u is map && u.get('status', '') == 'active';
+    function isActiveUserMap(u) {
+      return u is map && 'status' in u && u.status == 'active';
     }
 
-    function isAdminUserData(u) {
-      return isActiveUserData(u) && u.get('role', '') == 'admin';
+    function isAdminUserMap(u) {
+      return isActiveUserMap(u) && 'role' in u && u.role == 'admin';
     }
 
-    function isMemberOfWorkspaceData(u, workspaceOwnerId) {
-      return isActiveUserData(u)
+    function isWorkspaceMatchForAdmin(u, workspaceOwnerId) {
+      return request.auth.uid == workspaceOwnerId
+        || !('workspaceOwnerId' in u)
+        || !(u.workspaceOwnerId is string)
+        || u.workspaceOwnerId == ''
+        || u.workspaceOwnerId == workspaceOwnerId;
+    }
+
+    function isWorkspaceMatchForMember(u, workspaceOwnerId) {
+      return request.auth.uid == workspaceOwnerId
+        || (
+          'workspaceOwnerId' in u
+          && u.workspaceOwnerId is string
+          && u.workspaceOwnerId == workspaceOwnerId
+        );
+    }
+
+    function hasPermissionFlag(perms, permKey) {
+      return perms is map && (
+        (permKey == 'canCreateTender' && 'canCreateTender' in perms && perms.canCreateTender == true)
+        || (permKey == 'canEditTender' && 'canEditTender' in perms && perms.canEditTender == true)
+        || (permKey == 'canDeleteTender' && 'canDeleteTender' in perms && perms.canDeleteTender == true)
+        || (permKey == 'canManageVault' && 'canManageVault' in perms && perms.canManageVault == true)
+        || (permKey == 'canManageProducts' && 'canManageProducts' in perms && perms.canManageProducts == true)
+        || (permKey == 'canAnalyzeDocuments' && 'canAnalyzeDocuments' in perms && perms.canAnalyzeDocuments == true)
+        || (permKey == 'canManageSettings' && 'canManageSettings' in perms && perms.canManageSettings == true)
+        || (permKey == 'canManageAccounting' && 'canManageAccounting' in perms && perms.canManageAccounting == true)
+        || (permKey == 'canViewProjects' && 'canViewProjects' in perms && perms.canViewProjects == true)
+        || (permKey == 'canManageQuotes' && 'canManageQuotes' in perms && perms.canManageQuotes == true)
+        || (permKey == 'canManagePricing' && 'canManagePricing' in perms && perms.canManagePricing == true)
+      );
+    }
+
+    function isActiveUserRecord() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u);
+    }
+
+    function isAdminFromUserDoc() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isAdminUserMap(u);
+    }
+
+    function isActiveMemberFromUserDoc(workspaceOwnerId) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
         && (
-          u.get('workspaceOwnerId', '') == workspaceOwnerId
+          isWorkspaceMatchForMember(u, workspaceOwnerId)
+          || (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
+        );
+    }
+
+    function isWorkspaceAdminFromUserDoc(workspaceOwnerId) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId);
+    }
+
+    function hasWorkspacePermissionFromUserDoc(workspaceOwnerId, permKey) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
+        && (
+          (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
           || (
-            u.get('workspaceOwnerId', '') == ''
-            && request.auth.uid == workspaceOwnerId
+            isWorkspaceMatchForMember(u, workspaceOwnerId)
+            && 'permissions' in u
+            && hasPermissionFlag(u.permissions, permKey)
           )
         );
     }
 
-    function isWorkspaceAdminData(u, workspaceOwnerId) {
-      return isAdminUserData(u)
+    function canCreateTenderFromUserDoc(workspaceOwnerId) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
         && (
-          request.auth.uid == workspaceOwnerId
-          || u.get('workspaceOwnerId', '') == workspaceOwnerId
-          || u.get('workspaceOwnerId', '') == ''
-        );
-    }
-
-    function isActiveMemberOrAdminData(u, workspaceOwnerId) {
-      return isMemberOfWorkspaceData(u, workspaceOwnerId)
-        || isWorkspaceAdminData(u, workspaceOwnerId);
-    }
-
-    function hasPermissionKeyData(u, permKey) {
-      return 'permissions' in u
-        && u.permissions is map
-        && u.permissions.get(permKey, false) == true;
-    }
-
-    function hasWorkspacePermissionData(u, workspaceOwnerId, permKey) {
-      return isWorkspaceAdminData(u, workspaceOwnerId)
-        || (
-          isMemberOfWorkspaceData(u, workspaceOwnerId)
-          && hasPermissionKeyData(u, permKey)
-        );
-    }
-
-    function hasAccountingPermissionData(u, workspaceOwnerId) {
-      return isWorkspaceAdminData(u, workspaceOwnerId)
-        || (
-          isMemberOfWorkspaceData(u, workspaceOwnerId)
-          && 'permissions' in u
-          && u.permissions is map
-          && (
-            u.permissions.get('canManageAccounting', false) == true
-            || (
-              !('canManageAccounting' in u.permissions)
-              && (
-                u.permissions.get('canManageProducts', false) == true
-                || u.permissions.get('canManageSettings', false) == true
+          (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
+          || (
+            isWorkspaceMatchForMember(u, workspaceOwnerId)
+            && (
+              (
+                'permissions' in u
+                && u.permissions is map
+                && 'canCreateTender' in u.permissions
+                && u.permissions.canCreateTender == true
+              )
+              || (
+                !('permissions' in u)
+                && 'role' in u
+                && u.role == 'ihale_sorumlusu'
               )
             )
           )
         );
     }
 
-    function hasQuotesPermissionData(u, workspaceOwnerId) {
-      return isWorkspaceAdminData(u, workspaceOwnerId)
-        || (
-          isMemberOfWorkspaceData(u, workspaceOwnerId)
-          && 'permissions' in u
-          && u.permissions is map
-          && (
-            u.permissions.get('canManageQuotes', false) == true
-            || (
-              !('canManageQuotes' in u.permissions)
-              && (
-                u.permissions.get('canManageProducts', false) == true
-                || u.permissions.get('canManageAccounting', false) == true
+    function canEditTenderFromUserDoc(workspaceOwnerId, currentStatus) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
+        && (
+          (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
+          || (
+            currentStatus != 'iptal'
+            && isWorkspaceMatchForMember(u, workspaceOwnerId)
+            && 'permissions' in u
+            && u.permissions is map
+            && 'canEditTender' in u.permissions
+            && u.permissions.canEditTender == true
+          )
+        );
+    }
+
+    function hasAccountingPermissionFromUserDoc(workspaceOwnerId) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
+        && (
+          (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
+          || (
+            isWorkspaceMatchForMember(u, workspaceOwnerId)
+            && 'permissions' in u
+            && u.permissions is map
+            && (
+              ('canManageAccounting' in u.permissions && u.permissions.canManageAccounting == true)
+              || (
+                !('canManageAccounting' in u.permissions)
+                && (
+                  ('canManageProducts' in u.permissions && u.permissions.canManageProducts == true)
+                  || ('canManageSettings' in u.permissions && u.permissions.canManageSettings == true)
+                )
               )
             )
           )
         );
     }
 
-    function canQueryProjectsScreenData(u) {
-      return isActiveUserData(u)
+    function hasQuotesPermissionFromUserDoc(workspaceOwnerId) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
         && (
-          u.get('role', '') == 'admin'
-          || hasPermissionKeyData(u, 'canViewProjects')
+          (isAdminUserMap(u) && isWorkspaceMatchForAdmin(u, workspaceOwnerId))
+          || (
+            isWorkspaceMatchForMember(u, workspaceOwnerId)
+            && 'permissions' in u
+            && u.permissions is map
+            && (
+              ('canManageQuotes' in u.permissions && u.permissions.canManageQuotes == true)
+              || (
+                !('canManageQuotes' in u.permissions)
+                && (
+                  ('canManageProducts' in u.permissions && u.permissions.canManageProducts == true)
+                  || ('canManageAccounting' in u.permissions && u.permissions.canManageAccounting == true)
+                )
+              )
+            )
+          )
         );
     }
 
-    function hasActiveAdminUserRecord() {
-      return hasUserRecord() && isAdminUserData(currentUserData());
+    function canQueryProjectsScreenFromUserDoc() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveUserMap(u)
+        && (
+          ('role' in u && u.role == 'admin')
+          || ('permissions' in u && hasPermissionFlag(u.permissions, 'canViewProjects'))
+        );
+    }
+
+    function matchesCurrentUserRoleAndStatus(roleVal, statusVal) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return u is map
+        && 'role' in u && u.role == roleVal
+        && 'status' in u && u.status == statusVal;
     }
 
     function isAdmin() {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? isAdminUserData(currentUserData())
-              : exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+            (hasUserRecord() && isAdminFromUserDoc())
+            || (!hasUserRecord() && hasAdminMarker())
           )
         );
     }
@@ -160,12 +242,8 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? isActiveMemberOrAdminData(currentUserData(), workspaceOwnerId)
-              : (
-                request.auth.uid == workspaceOwnerId
-                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              )
+            (hasUserRecord() && isActiveMemberFromUserDoc(workspaceOwnerId))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
           )
         );
     }
@@ -174,12 +252,8 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? isWorkspaceAdminData(currentUserData(), workspaceOwnerId)
-              : (
-                request.auth.uid == workspaceOwnerId
-                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              )
+            (hasUserRecord() && isWorkspaceAdminFromUserDoc(workspaceOwnerId))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
           )
         );
     }
@@ -193,12 +267,28 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? hasWorkspacePermissionData(currentUserData(), workspaceOwnerId, permKey)
-              : (
-                request.auth.uid == workspaceOwnerId
-                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              )
+            (hasUserRecord() && hasWorkspacePermissionFromUserDoc(workspaceOwnerId, permKey))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
+          )
+        );
+    }
+
+    function canCreateTenderInWorkspace(workspaceOwnerId) {
+      return isBootstrapAdmin()
+        || (
+          isVerified() && (
+            (hasUserRecord() && canCreateTenderFromUserDoc(workspaceOwnerId))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
+          )
+        );
+    }
+
+    function canEditTenderInWorkspace(workspaceOwnerId, currentStatus) {
+      return isBootstrapAdmin()
+        || (
+          isVerified() && (
+            (hasUserRecord() && canEditTenderFromUserDoc(workspaceOwnerId, currentStatus))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
           )
         );
     }
@@ -207,12 +297,8 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? hasAccountingPermissionData(currentUserData(), workspaceOwnerId)
-              : (
-                request.auth.uid == workspaceOwnerId
-                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              )
+            (hasUserRecord() && hasAccountingPermissionFromUserDoc(workspaceOwnerId))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
           )
         );
     }
@@ -221,12 +307,8 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? hasQuotesPermissionData(currentUserData(), workspaceOwnerId)
-              : (
-                request.auth.uid == workspaceOwnerId
-                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              )
+            (hasUserRecord() && hasQuotesPermissionFromUserDoc(workspaceOwnerId))
+            || (!hasUserRecord() && request.auth.uid == workspaceOwnerId && hasAdminMarker())
           )
         );
     }
@@ -243,9 +325,8 @@ service cloud.firestore {
       return isBootstrapAdmin()
         || (
           isVerified() && (
-            hasUserRecord()
-              ? canQueryProjectsScreenData(currentUserData())
-              : exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+            (hasUserRecord() && canQueryProjectsScreenFromUserDoc())
+            || (!hasUserRecord() && hasAdminMarker())
           )
         );
     }
@@ -293,9 +374,8 @@ service cloud.firestore {
     }
 
     function isRecordCreator(data) {
-      return ('createdBy' in data && data.createdBy is string && data.createdBy != '')
-        ? data.createdBy == request.auth.uid
-        : data.ownerId == request.auth.uid;
+      return ('createdBy' in data && data.createdBy is string && data.createdBy != '' && data.createdBy == request.auth.uid)
+        || ((!('createdBy' in data) || !(data.createdBy is string) || data.createdBy == '') && 'ownerId' in data && data.ownerId == request.auth.uid);
     }
 
     function isValidOptionalCreatorFields(data) {
@@ -1183,7 +1263,7 @@ service cloud.firestore {
         || ('ownerId' in t && isActiveMemberOf(t.ownerId))
         || (
           hasUserRecord()
-          && isActiveUserData(currentUserData())
+          && isActiveUserRecord()
           && 'memberIds' in t
           && t.memberIds is list
           && t.memberIds.size() <= 50
@@ -1392,8 +1472,7 @@ service cloud.firestore {
           || (
             request.auth.uid == userId
             && hasUserRecord()
-            && currentUserData().role == 'admin'
-            && currentUserData().status == 'active'
+            && isAdminFromUserDoc()
           )
         );
       allow update: if false;
@@ -1450,10 +1529,7 @@ service cloud.firestore {
         && hasValidCreatorOnCreate(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (
-          isBootstrapAdmin()
-          || hasWorkspacePermission(incoming().ownerId, 'canCreateTender')
-        );
+        && canCreateTenderInWorkspace(incoming().ownerId);
       allow update: if isVerified() && isValidId(tenderId)
         && incoming().ownerId == existing().ownerId
         && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
@@ -1463,13 +1539,7 @@ service cloud.firestore {
           isValidTenderBase(incoming(), 'createdAt' in existing())
           || isValidTenderPartialUpdate(incoming(), existing())
         )
-        && (
-          isWorkspaceAdmin(existing().ownerId)
-          || (
-            existing().status != 'iptal'
-            && hasWorkspacePermission(existing().ownerId, 'canEditTender')
-          )
-        )
+        && canEditTenderInWorkspace(existing().ownerId, existing().status)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'trackingCode', 'ikn', 'title', 'authority', 'tenderDate', 'tenderTime',
           'location', 'procurementType', 'estimatedAmount', 'bidBondAmount',
@@ -1557,7 +1627,8 @@ service cloud.firestore {
           && hasValidCreatorOnCreate(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && canManageTenderVault(tenderId)
+          && exists(/databases/$(database)/documents/tenders/$(tenderId))
+          && incoming().ownerId == get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId
           && hasWorkspacePermission(incoming().ownerId, 'canManageVault');
         allow update: if isVerified() && isValidId(tenderId) && isValidId(docId)
           && isValidTenderDocBase(incoming(), tenderId, 'createdAt' in existing())
@@ -1566,26 +1637,16 @@ service cloud.firestore {
           && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
           && preservesCreatorOnUpdate(incoming(), existing())
           && incoming().updatedAt == request.time
-          && (
-            (
-              isWorkspaceAdmin(existing().ownerId)
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'verified', 'notes', 'category', 'name', 'memberIds', 'updatedAt'
-              ])
-            )
-            || (
-              canManageTenderVault(tenderId)
-              && hasWorkspacePermission(existing().ownerId, 'canManageVault')
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'verified', 'notes', 'category', 'name', 'memberIds', 'updatedAt'
-              ])
-            )
-          );
+          && exists(/databases/$(database)/documents/tenders/$(tenderId))
+          && hasWorkspacePermission(existing().ownerId, 'canManageVault')
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'verified', 'notes', 'category', 'name', 'memberIds', 'updatedAt'
+          ]);
         allow delete: if isVerified() && isValidId(tenderId) && isValidId(docId)
           && (
             isAdminOfExisting()
             || (
-              canManageTenderVault(tenderId)
+              exists(/databases/$(database)/documents/tenders/$(tenderId))
               && (hasWorkspacePermission(existing().ownerId, 'canManageVault') || hasWorkspacePermission(existing().ownerId, 'canDeleteTender'))
               && isRecordCreator(existing())
             )
@@ -1605,7 +1666,8 @@ service cloud.firestore {
             && isValidChunk(incoming(), docId)
             && hasValidCreatorOnCreate(incoming())
             && incoming().createdAt == request.time
-            && canManageTenderDoc(tenderId, docId)
+            && exists(/databases/$(database)/documents/tenders/$(tenderId)/documents/$(docId))
+            && incoming().ownerId == get(/databases/$(database)/documents/tenders/$(tenderId)/documents/$(docId)).data.ownerId
             && hasWorkspacePermission(incoming().ownerId, 'canManageVault');
           allow update: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
             && isValidChunk(incoming(), docId)
@@ -1682,7 +1744,8 @@ service cloud.firestore {
           && isValidChunk(incoming(), docId)
           && hasValidCreatorOnCreate(incoming())
           && incoming().createdAt == request.time
-          && canManageCompanyVaultDoc(docId)
+          && exists(/databases/$(database)/documents/companyVault/$(docId))
+          && incoming().ownerId == get(/databases/$(database)/documents/companyVault/$(docId)).data.ownerId
           && hasWorkspacePermission(incoming().ownerId, 'canManageVault');
         allow update: if isVerified() && isValidId(docId) && isValidId(chunkId)
           && isValidChunk(incoming(), docId)
@@ -2235,10 +2298,7 @@ service cloud.firestore {
         && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
         && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
-        && (
-          isWorkspaceAdmin(existing().ownerId)
-          || hasPricingPermission(existing().ownerId)
-        )
+        && hasPricingPermission(existing().ownerId)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'tenderTrackingCode', 'tenderTitle', 'currency',
           'annualFinancingRate', 'defaultDeliveryDays', 'vatFinancingBasis', 'notes',
@@ -2370,8 +2430,7 @@ service cloud.firestore {
             request.auth.uid == memberId
             && isActiveMemberOf(incoming().ownerId)
             && hasUserRecord()
-            && incoming().role == currentUserData().role
-            && incoming().status == currentUserData().status
+            && matchesCurrentUserRoleAndStatus(incoming().role, incoming().status)
           )
         );
       allow update: if isVerified() && isValidId(memberId)
