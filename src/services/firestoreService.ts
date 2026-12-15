@@ -698,7 +698,7 @@ export async function updateUserAuthorization(
       : sanitizePermissions(updates.permissions);
   const nextWorkspaceOwnerId =
     updates.status === 'active'
-      ? targetUser.workspaceOwnerId || workspaceOwnerId
+      ? workspaceOwnerId || targetUser.workspaceOwnerId
       : targetUser.workspaceOwnerId;
   const normalizedManagers = Array.from(
     new Set([workspaceOwnerId, adminUid, ...managerUids].filter(Boolean))
@@ -1361,7 +1361,13 @@ export async function createTender(
   workspaceOwnerId: string,
   input: TenderInput,
   memberIds?: string[],
-  actor?: ActorIdentity
+  actor?: ActorIdentity,
+  authDiag?: {
+    userWorkspaceOwnerId?: string;
+    userRole?: string;
+    userStatus?: string;
+    canCreateTender?: boolean;
+  }
 ): Promise<string> {
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
@@ -1420,17 +1426,24 @@ export async function createTender(
       error && typeof error === 'object' && 'code' in error
         ? String((error as { code?: unknown }).code || '')
         : '';
+    let ruleDiag: Record<string, unknown> | undefined;
     if (code.includes('permission-denied')) {
-      console.error('[CreateTender][RuleDiagnostic]', {
+      ruleDiag = {
         targetProject: firebaseTargetInfo.projectId,
         targetDatabase: firebaseTargetInfo.firestoreDatabaseId,
-        authUid: currentUser.uid,
-        authEmail: currentUser.email,
-        emailVerified: currentUser.emailVerified,
         ownerId: basePayload.ownerId,
         createdBy: basePayload.createdBy,
-        createdByEmail: basePayload.createdByEmail,
         tenderId,
+        userWorkspaceOwnerId: authDiag?.userWorkspaceOwnerId ?? null,
+        ownerMatchesWorkspace:
+          authDiag?.userWorkspaceOwnerId !== undefined
+            ? authDiag.userWorkspaceOwnerId === basePayload.ownerId ||
+              (authDiag.userWorkspaceOwnerId === '' &&
+                basePayload.ownerId === basePayload.createdBy)
+            : null,
+        userRole: authDiag?.userRole ?? null,
+        userStatus: authDiag?.userStatus ?? null,
+        canCreateTender: authDiag?.canCreateTender ?? null,
         payloadKeys: Object.keys(payload),
         tenderDate: basePayload.tenderDate,
         tenderTime: basePayload.tenderTime,
@@ -1442,20 +1455,17 @@ export async function createTender(
         trackingCodeLen: basePayload.trackingCode.length,
         titleLen: basePayload.title.length,
         authorityLen: basePayload.authority.length,
-        iknLen: basePayload.ikn.length,
-        locationLen: basePayload.location.length,
-        notesLen: basePayload.notes.length,
-        createdByNameLen: basePayload.createdByName.length,
-        estimatedAmount: basePayload.estimatedAmount,
-        bidBondAmount: basePayload.bidBondAmount,
-        winningPrice: basePayload.winningPrice,
-        winningCurrency: basePayload.winningCurrency,
-        lossReason: basePayload.lossReason,
-        resultDate: basePayload.resultDate,
         memberIdsValid: basePayload.memberIds.every((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
+      };
+      console.error('[CreateTender][RuleDiagnostic]', {
+        ...ruleDiag,
+        authUid: currentUser.uid,
+        authEmail: currentUser.email,
+        emailVerified: currentUser.emailVerified,
+        createdByEmail: basePayload.createdByEmail,
       });
     }
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.CREATE, path, ruleDiag);
   }
 }
 
@@ -1550,7 +1560,22 @@ export async function updateTender(
       }
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const diag = code.includes('permission-denied')
+      ? {
+          targetProject: firebaseTargetInfo.projectId,
+          targetDatabase: firebaseTargetInfo.firestoreDatabaseId,
+          tenderId,
+          updatedKeys: Object.keys(updateData),
+          previousOwnerId: options?.previousTender?.ownerId || null,
+          previousStatus: options?.previousTender?.status || null,
+          workspaceOwnerId: options?.workspaceOwnerId || null,
+        }
+      : undefined;
+    handleFirestoreError(error, OperationType.UPDATE, path, diag);
   }
 }
 

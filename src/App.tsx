@@ -946,7 +946,13 @@ export default function App() {
         workspaceOwnerId,
         data,
         activeMemberIds,
-        actor
+        actor,
+        {
+          userWorkspaceOwnerId: userAuth?.workspaceOwnerId,
+          userRole: userAuth?.role,
+          userStatus: userAuth?.status,
+          canCreateTender: isAdmin || Boolean(permissions.canCreateTender),
+        }
       );
       setDetailTenderId(createdId);
     }

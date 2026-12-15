@@ -48,58 +48,138 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
-    function hasActiveAdminUserRecord() {
-      return hasUserRecord()
-        && 'status' in currentUserData()
-        && 'role' in currentUserData()
-        && currentUserData().status == 'active'
-        && currentUserData().role == 'admin';
+    function isActiveUserData(u) {
+      return u is map && u.get('status', '') == 'active';
     }
 
-    function isAdmin() {
-      return isBootstrapAdmin()
+    function isAdminUserData(u) {
+      return isActiveUserData(u) && u.get('role', '') == 'admin';
+    }
+
+    function isMemberOfWorkspaceData(u, workspaceOwnerId) {
+      return isActiveUserData(u)
+        && (
+          u.get('workspaceOwnerId', '') == workspaceOwnerId
+          || (
+            u.get('workspaceOwnerId', '') == ''
+            && request.auth.uid == workspaceOwnerId
+          )
+        );
+    }
+
+    function isWorkspaceAdminData(u, workspaceOwnerId) {
+      return isAdminUserData(u)
+        && (
+          request.auth.uid == workspaceOwnerId
+          || u.get('workspaceOwnerId', '') == workspaceOwnerId
+          || u.get('workspaceOwnerId', '') == ''
+        );
+    }
+
+    function isActiveMemberOrAdminData(u, workspaceOwnerId) {
+      return isMemberOfWorkspaceData(u, workspaceOwnerId)
+        || isWorkspaceAdminData(u, workspaceOwnerId);
+    }
+
+    function hasPermissionKeyData(u, permKey) {
+      return 'permissions' in u
+        && u.permissions is map
+        && u.permissions.get(permKey, false) == true;
+    }
+
+    function hasWorkspacePermissionData(u, workspaceOwnerId, permKey) {
+      return isWorkspaceAdminData(u, workspaceOwnerId)
         || (
-          isVerified()
+          isMemberOfWorkspaceData(u, workspaceOwnerId)
+          && hasPermissionKeyData(u, permKey)
+        );
+    }
+
+    function hasAccountingPermissionData(u, workspaceOwnerId) {
+      return isWorkspaceAdminData(u, workspaceOwnerId)
+        || (
+          isMemberOfWorkspaceData(u, workspaceOwnerId)
+          && 'permissions' in u
+          && u.permissions is map
           && (
-            hasActiveAdminUserRecord()
+            u.permissions.get('canManageAccounting', false) == true
             || (
-              exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-              && !hasUserRecord()
+              !('canManageAccounting' in u.permissions)
+              && (
+                u.permissions.get('canManageProducts', false) == true
+                || u.permissions.get('canManageSettings', false) == true
+              )
             )
           )
         );
     }
 
-    function isActiveMemberOf(workspaceOwnerId) {
-      return isVerified() && (
-        isBootstrapAdmin()
-        || (isAdmin() && request.auth.uid == workspaceOwnerId)
+    function hasQuotesPermissionData(u, workspaceOwnerId) {
+      return isWorkspaceAdminData(u, workspaceOwnerId)
         || (
-          hasUserRecord()
-          && 'status' in currentUserData()
-          && 'workspaceOwnerId' in currentUserData()
-          && currentUserData().status == 'active'
+          isMemberOfWorkspaceData(u, workspaceOwnerId)
+          && 'permissions' in u
+          && u.permissions is map
           && (
-            currentUserData().workspaceOwnerId == workspaceOwnerId
-            || (currentUserData().workspaceOwnerId == '' && request.auth.uid == workspaceOwnerId)
+            u.permissions.get('canManageQuotes', false) == true
+            || (
+              !('canManageQuotes' in u.permissions)
+              && (
+                u.permissions.get('canManageProducts', false) == true
+                || u.permissions.get('canManageAccounting', false) == true
+              )
+            )
           )
-        )
-      );
+        );
+    }
+
+    function canQueryProjectsScreenData(u) {
+      return isActiveUserData(u)
+        && (
+          u.get('role', '') == 'admin'
+          || hasPermissionKeyData(u, 'canViewProjects')
+        );
+    }
+
+    function hasActiveAdminUserRecord() {
+      return hasUserRecord() && isAdminUserData(currentUserData());
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (
+          isVerified() && (
+            hasUserRecord()
+              ? isAdminUserData(currentUserData())
+              : exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          )
+        );
+    }
+
+    function isActiveMemberOf(workspaceOwnerId) {
+      return isBootstrapAdmin()
+        || (
+          isVerified() && (
+            hasUserRecord()
+              ? isActiveMemberOrAdminData(currentUserData(), workspaceOwnerId)
+              : (
+                request.auth.uid == workspaceOwnerId
+                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+              )
+          )
+        );
     }
 
     function isWorkspaceAdmin(workspaceOwnerId) {
       return isBootstrapAdmin()
         || (
-          isAdmin() && (
-            request.auth.uid == workspaceOwnerId
-            || (
-              hasActiveAdminUserRecord()
-              && 'workspaceOwnerId' in currentUserData()
-              && (
-                currentUserData().workspaceOwnerId == workspaceOwnerId
-                || currentUserData().workspaceOwnerId == ''
+          isVerified() && (
+            hasUserRecord()
+              ? isWorkspaceAdminData(currentUserData(), workspaceOwnerId)
+              : (
+                request.auth.uid == workspaceOwnerId
+                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
               )
-            )
           )
         );
     }
@@ -110,91 +190,62 @@ service cloud.firestore {
     }
 
     function hasWorkspacePermission(workspaceOwnerId, permKey) {
-      return isWorkspaceAdmin(workspaceOwnerId)
+      return isBootstrapAdmin()
         || (
-          isActiveMemberOf(workspaceOwnerId)
-          && 'permissions' in currentUserData()
-          && currentUserData().permissions is map
-          && permKey in currentUserData().permissions
-          && currentUserData().permissions[permKey] == true
+          isVerified() && (
+            hasUserRecord()
+              ? hasWorkspacePermissionData(currentUserData(), workspaceOwnerId, permKey)
+              : (
+                request.auth.uid == workspaceOwnerId
+                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+              )
+          )
         );
     }
 
     function hasAccountingPermission(workspaceOwnerId) {
-      return isWorkspaceAdmin(workspaceOwnerId)
+      return isBootstrapAdmin()
         || (
-          isActiveMemberOf(workspaceOwnerId)
-          && 'permissions' in currentUserData()
-          && currentUserData().permissions is map
-          && (
-            ('canManageAccounting' in currentUserData().permissions && currentUserData().permissions.canManageAccounting == true)
-            || (
-              !('canManageAccounting' in currentUserData().permissions)
-              && (
-                ('canManageProducts' in currentUserData().permissions && currentUserData().permissions.canManageProducts == true)
-                || ('canManageSettings' in currentUserData().permissions && currentUserData().permissions.canManageSettings == true)
+          isVerified() && (
+            hasUserRecord()
+              ? hasAccountingPermissionData(currentUserData(), workspaceOwnerId)
+              : (
+                request.auth.uid == workspaceOwnerId
+                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
               )
-            )
           )
         );
     }
 
     function hasQuotesPermission(workspaceOwnerId) {
-      return isWorkspaceAdmin(workspaceOwnerId)
+      return isBootstrapAdmin()
         || (
-          isActiveMemberOf(workspaceOwnerId)
-          && 'permissions' in currentUserData()
-          && currentUserData().permissions is map
-          && (
-            ('canManageQuotes' in currentUserData().permissions && currentUserData().permissions.canManageQuotes == true)
-            || (
-              !('canManageQuotes' in currentUserData().permissions)
-              && (
-                ('canManageProducts' in currentUserData().permissions && currentUserData().permissions.canManageProducts == true)
-                || ('canManageAccounting' in currentUserData().permissions && currentUserData().permissions.canManageAccounting == true)
+          isVerified() && (
+            hasUserRecord()
+              ? hasQuotesPermissionData(currentUserData(), workspaceOwnerId)
+              : (
+                request.auth.uid == workspaceOwnerId
+                && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
               )
-            )
           )
         );
     }
 
     function hasProjectsViewPermission(workspaceOwnerId) {
-      return isWorkspaceAdmin(workspaceOwnerId)
-        || (
-          isActiveMemberOf(workspaceOwnerId)
-          && 'permissions' in currentUserData()
-          && currentUserData().permissions is map
-          && 'canViewProjects' in currentUserData().permissions
-          && currentUserData().permissions.canViewProjects == true
-        );
+      return hasWorkspacePermission(workspaceOwnerId, 'canViewProjects');
     }
 
     function hasPricingPermission(workspaceOwnerId) {
-      return isWorkspaceAdmin(workspaceOwnerId)
-        || (
-          isActiveMemberOf(workspaceOwnerId)
-          && 'permissions' in currentUserData()
-          && currentUserData().permissions is map
-          && 'canManagePricing' in currentUserData().permissions
-          && currentUserData().permissions.canManagePricing == true
-        );
+      return hasWorkspacePermission(workspaceOwnerId, 'canManagePricing');
     }
 
     function canQueryProjectsScreen() {
       return isBootstrapAdmin()
         || (
-          hasUserRecord()
-          && 'status' in currentUserData()
-          && 'role' in currentUserData()
-          && currentUserData().status == 'active'
-          && (
-            currentUserData().role == 'admin'
-            || (
-              'permissions' in currentUserData()
-              && currentUserData().permissions is map
-              && 'canViewProjects' in currentUserData().permissions
-              && currentUserData().permissions.canViewProjects == true
-            )
+          isVerified() && (
+            hasUserRecord()
+              ? canQueryProjectsScreenData(currentUserData())
+              : exists(/databases/$(database)/documents/admins/$(request.auth.uid))
           )
         );
     }
@@ -1127,27 +1178,22 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function canReadTenderData(t) {
+      return isBootstrapAdmin()
+        || ('ownerId' in t && isActiveMemberOf(t.ownerId))
+        || (
+          hasUserRecord()
+          && isActiveUserData(currentUserData())
+          && 'memberIds' in t
+          && t.memberIds is list
+          && t.memberIds.size() <= 50
+          && request.auth.uid in t.memberIds
+        );
+    }
+
     function canReadTender(tenderId) {
       return exists(/databases/$(database)/documents/tenders/$(tenderId))
-        && (
-          isBootstrapAdmin()
-          || (
-            'ownerId' in get(/databases/$(database)/documents/tenders/$(tenderId)).data
-            && (
-              isWorkspaceAdmin(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
-              || isActiveMemberOf(get(/databases/$(database)/documents/tenders/$(tenderId)).data.ownerId)
-            )
-          )
-          || (
-            hasUserRecord()
-            && 'status' in currentUserData()
-            && currentUserData().status == 'active'
-            && 'memberIds' in get(/databases/$(database)/documents/tenders/$(tenderId)).data
-            && get(/databases/$(database)/documents/tenders/$(tenderId)).data.memberIds is list
-            && get(/databases/$(database)/documents/tenders/$(tenderId)).data.memberIds.size() <= 50
-            && request.auth.uid in get(/databases/$(database)/documents/tenders/$(tenderId)).data.memberIds
-          )
-        );
+        && canReadTenderData(get(/databases/$(database)/documents/tenders/$(tenderId)).data);
     }
 
     function canManageTenderVault(tenderId) {
@@ -1360,7 +1406,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(userId)
@@ -1396,7 +1442,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(tenderId)
@@ -1503,7 +1549,7 @@ service cloud.firestore {
         allow list: if isVerified() && (
           isBootstrapAdmin()
           || resource.data.ownerId == request.auth.uid
-          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+          || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(tenderId) && isValidId(docId)
@@ -1552,7 +1598,7 @@ service cloud.firestore {
           allow list: if isVerified() && (
             isBootstrapAdmin()
             || resource.data.ownerId == request.auth.uid
-            || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+            || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
             || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
           );
           allow create: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
@@ -1589,7 +1635,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(docId)
@@ -1629,7 +1675,7 @@ service cloud.firestore {
         allow list: if isVerified() && (
           isBootstrapAdmin()
           || resource.data.ownerId == request.auth.uid
-          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+          || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(docId) && isValidId(chunkId)
@@ -1662,7 +1708,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(productId)
@@ -1710,7 +1756,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(companyId)
@@ -1751,7 +1797,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(entryId)
@@ -1803,7 +1849,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(chequeId)
@@ -1853,7 +1899,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(accountId)
@@ -1900,7 +1946,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(transferId)
@@ -1930,7 +1976,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(recurringId)
@@ -1973,7 +2019,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(goalId)
@@ -2126,7 +2172,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 100 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(quoteId)
@@ -2172,7 +2218,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(sheetId)
@@ -2213,7 +2259,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(trashId)
@@ -2259,7 +2305,7 @@ service cloud.firestore {
         allow list: if isVerified() && (
           isBootstrapAdmin()
           || resource.data.ownerId == request.auth.uid
-          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+          || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(trashId) && isValidId(chunkId)
@@ -2295,7 +2341,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(logId)
@@ -2312,7 +2358,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(memberId)
@@ -2343,7 +2389,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
-        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
+        || ('ownerId' in resource.data && isActiveMemberOf(resource.data.ownerId))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(requestId)

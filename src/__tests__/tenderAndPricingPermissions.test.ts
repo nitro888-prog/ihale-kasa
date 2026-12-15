@@ -746,11 +746,102 @@ describe('Firestore rules parity & tender/pricing permissions', () => {
       "resource != null && 'ownerId' in existing() && isWorkspaceAdmin(existing().ownerId)"
     );
     expect(RULES_TEXT).toContain('function isValidTenderPricingSheetBase(data, requireCreatedAt)');
+    expect(RULES_TEXT).toContain('function hasWorkspacePermissionData(u, workspaceOwnerId, permKey)');
+    expect(RULES_TEXT).toContain('function canReadTenderData(t)');
     expect(RULES_TEXT).toContain(
       'allow get: if isVerified() && isValidId(tenderId) && (resource == null || isAdminOfExisting()'
     );
     expect(RULES_TEXT).toContain(
       'allow get: if isVerified() && isValidId(sheetId) && (resource == null || isAdminOfExisting()'
     );
+  });
+
+  it('allows ihale_sorumlusu with workspaceOwnerId or empty workspaceOwnerId fallback to create tenders', () => {
+    const ihaleUid = '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1';
+    const ctx: RuleSimContext = {
+      auth: {
+        uid: ihaleUid,
+        token: { email: 'ncakicier.nc@gmail.com', email_verified: true },
+      },
+      usersByUid: {
+        [ihaleUid]: {
+          role: 'ihale_sorumlusu',
+          status: 'active',
+          workspaceOwnerId: adminUid,
+          permissions: {
+            canCreateTender: true,
+            canEditTender: true,
+            canDeleteTender: false,
+            canManageVault: true,
+            canManageProducts: true,
+            canAnalyzeDocuments: true,
+            canManageSettings: false,
+            canManageAccounting: true,
+            canViewProjects: false,
+            canManageQuotes: true,
+            canManagePricing: false,
+          },
+        },
+      },
+      adminsByUid: {},
+      tendersById: {},
+      requestTimeMs: now,
+    };
+
+    const tenderPayload = {
+      ...buildCreateTenderPayload({
+        workspaceOwnerId: adminUid,
+        currentUid: ihaleUid,
+        input: SAMPLE_TENDER_INPUT,
+        memberIds: [adminUid, ihaleUid],
+        actor: {
+          uid: ihaleUid,
+          email: 'ncakicier.nc@gmail.com',
+          displayName: 'İhale Sorumlusu',
+        },
+      }),
+      createdAt: now,
+      updatedAt: now,
+    };
+    expect(evaluateTenderCreateRule(ctx, 'ih_57c12af09d1f4507', tenderPayload)).toBe(true);
+
+    // Self-owned active workspace fallback when workspaceOwnerId == ''
+    const selfCtx: RuleSimContext = {
+      ...ctx,
+      usersByUid: {
+        [ihaleUid]: {
+          ...ctx.usersByUid[ihaleUid],
+          workspaceOwnerId: '',
+        },
+      },
+    };
+    const selfPayload = {
+      ...buildCreateTenderPayload({
+        workspaceOwnerId: ihaleUid,
+        currentUid: ihaleUid,
+        input: SAMPLE_TENDER_INPUT,
+        memberIds: [ihaleUid],
+        actor: {
+          uid: ihaleUid,
+          email: 'ncakicier.nc@gmail.com',
+          displayName: 'İhale Sorumlusu',
+        },
+      }),
+      createdAt: now,
+      updatedAt: now,
+    };
+    expect(evaluateTenderCreateRule(selfCtx, 'ih_57c12af09d1f4508', selfPayload)).toBe(true);
+
+    // Suspended or missing canCreateTender permission must be rejected
+    const deniedCtx: RuleSimContext = {
+      ...ctx,
+      usersByUid: {
+        [ihaleUid]: {
+          ...ctx.usersByUid[ihaleUid],
+          permissions: { ...ctx.usersByUid[ihaleUid].permissions, canCreateTender: false },
+        },
+      },
+    };
+    expect(evaluateTenderCreateRule(deniedCtx, 'ih_57c12af09d1f4509', tenderPayload)).toBe(false);
   });
 });
