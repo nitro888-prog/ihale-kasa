@@ -128,11 +128,11 @@ function makeAuthHelpers(ctx: RuleSimContext) {
       Boolean(userRec()?.permissions?.canManagePricing === true));
   const hasValidCreatorOnCreate = (data: Record<string, unknown>) =>
     typeof data.createdBy === 'string' &&
-    typeof data.createdByEmail === 'string' &&
-    typeof data.createdByName === 'string' &&
     data.createdBy === ctx.auth?.uid &&
-    Boolean(tokenEmail()) &&
-    data.createdByEmail.toLowerCase() === tokenEmail().toLowerCase();
+    (!('createdByEmail' in data) ||
+      (typeof data.createdByEmail === 'string' && data.createdByEmail.length <= 120)) &&
+    (!('createdByName' in data) ||
+      (typeof data.createdByName === 'string' && data.createdByName.length <= 100));
   const preservesCreatorOnUpdate = (
     inData: Record<string, unknown>,
     exData: Record<string, unknown>

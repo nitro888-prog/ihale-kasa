@@ -1428,6 +1428,35 @@ export async function createTender(
         : '';
     let ruleDiag: Record<string, unknown> | undefined;
     if (code.includes('permission-denied')) {
+      let liveUserDoc: Record<string, unknown> = { checked: false };
+      try {
+        const liveSnap = await getDoc(doc(db, 'users', currentUser.uid));
+        if (liveSnap.exists()) {
+          const d = liveSnap.data() as Record<string, unknown>;
+          const perms =
+            d.permissions && typeof d.permissions === 'object'
+              ? (d.permissions as Record<string, unknown>)
+              : null;
+          liveUserDoc = {
+            checked: true,
+            exists: true,
+            status: d.status ?? null,
+            role: d.role ?? null,
+            workspaceOwnerId: d.workspaceOwnerId ?? null,
+            hasPermissionsMap: Boolean(perms),
+            canCreateTender: perms ? perms.canCreateTender ?? null : null,
+            canEditTender: perms ? perms.canEditTender ?? null : null,
+          };
+        } else {
+          liveUserDoc = { checked: true, exists: false };
+        }
+      } catch (probeErr) {
+        liveUserDoc = {
+          checked: true,
+          probeError: probeErr instanceof Error ? probeErr.message : String(probeErr),
+        };
+      }
+
       ruleDiag = {
         targetProject: firebaseTargetInfo.projectId,
         targetDatabase: firebaseTargetInfo.firestoreDatabaseId,
@@ -1444,6 +1473,7 @@ export async function createTender(
         userRole: authDiag?.userRole ?? null,
         userStatus: authDiag?.userStatus ?? null,
         canCreateTender: authDiag?.canCreateTender ?? null,
+        liveUserDoc,
         payloadKeys: Object.keys(payload),
         tenderDate: basePayload.tenderDate,
         tenderTime: basePayload.tenderTime,
@@ -1455,6 +1485,21 @@ export async function createTender(
         trackingCodeLen: basePayload.trackingCode.length,
         titleLen: basePayload.title.length,
         authorityLen: basePayload.authority.length,
+        iknLen: basePayload.ikn.length,
+        locationLen: basePayload.location.length,
+        notesLen: basePayload.notes.length,
+        createdByNameLen: basePayload.createdByName.length,
+        emailsMatch:
+          Boolean(currentUser.email) &&
+          basePayload.createdByEmail.toLowerCase() === currentUser.email!.toLowerCase(),
+        estimatedAmountValid:
+          typeof basePayload.estimatedAmount === 'number' &&
+          Number.isFinite(basePayload.estimatedAmount) &&
+          basePayload.estimatedAmount >= 0,
+        bidBondAmountValid:
+          typeof basePayload.bidBondAmount === 'number' &&
+          Number.isFinite(basePayload.bidBondAmount) &&
+          basePayload.bidBondAmount >= 0,
         memberIdsValid: basePayload.memberIds.every((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
       };
       console.error('[CreateTender][RuleDiagnostic]', {
