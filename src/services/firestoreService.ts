@@ -173,7 +173,7 @@ export function buildMemberIds(
   actorUid?: string
 ): string[] {
   const set = new Set<string>();
-  const validIdRegex = /^[a-zA-Z0-9_-]+$/;
+  const validIdRegex = /^[a-zA-Z0-9_-]{1,128}$/;
   if (workspaceOwnerId && validIdRegex.test(workspaceOwnerId)) set.add(workspaceOwnerId);
   const effectiveActorUid = actorUid ?? auth.currentUser?.uid;
   if (effectiveActorUid && validIdRegex.test(effectiveActorUid)) set.add(effectiveActorUid);
@@ -308,7 +308,11 @@ export async function ensureUserAuthorization(
         if (
           data.role !== 'admin' ||
           data.status !== 'active' ||
-          data.workspaceOwnerId !== uid
+          data.workspaceOwnerId !== uid ||
+          data.permissions?.canManagePricing !== true ||
+          data.permissions?.canManageQuotes !== true ||
+          data.permissions?.canViewProjects !== true ||
+          data.permissions?.canManageAccounting !== true
         ) {
           const adminSnap = await getDoc(adminRef);
           if (!adminSnap.exists()) {
@@ -1145,40 +1149,240 @@ export type TenderInput = Omit<
   | 'updatedAt'
 >;
 
+const TENDER_PROCUREMENT_TYPES = new Set([
+  'acik_ihale',
+  'belli_istekliler',
+  'pazarlik',
+  'dogrudan_temin',
+]);
+
+const TENDER_STATUSES = new Set([
+  'hazirlik',
+  'onay_bekliyor',
+  'teslim_edildi',
+  'kazanildi',
+  'kaybedildi',
+  'sonuclandi',
+  'iptal',
+]);
+
+const TENDER_LOSS_REASONS = new Set([
+  '',
+  'fiyat_yuksekligi',
+  'teknik_yetersizlik',
+  'evrak_teminat_eksikligi',
+  'asiri_dusuk',
+  'sure_teslimat',
+  'diger',
+]);
+
+const TENDER_CURRENCY_CODES = new Set(['TRY', 'USD', 'EUR']);
+
+function finiteNonNegNumber(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+export function normalizeTenderChecklist(c?: Partial<TenderChecklist>): TenderChecklist {
+  return {
+    idariSartname: Boolean(c?.idariSartname),
+    teknikSartname: Boolean(c?.teknikSartname),
+    teklifMektubu: Boolean(c?.teklifMektubu),
+    geciciTeminat: Boolean(c?.geciciTeminat),
+    imzaSirkuleri: Boolean(c?.imzaSirkuleri),
+    birimFiyat: Boolean(c?.birimFiyat),
+  };
+}
+
+function normalizeTenderCurrency(val?: string): CurrencyCode {
+  const upper = clampString(val || '', 3).toUpperCase();
+  return TENDER_CURRENCY_CODES.has(upper) ? (upper as CurrencyCode) : 'TRY';
+}
+
+function normalizeWinningCurrency(val?: string): CurrencyCode | '' {
+  const upper = clampString(val || '', 3).toUpperCase();
+  return TENDER_CURRENCY_CODES.has(upper) ? (upper as CurrencyCode) : '';
+}
+
+function normalizeTenderProcurementType(val?: string): Tender['procurementType'] {
+  const clean = clampString(val || '', 32);
+  return TENDER_PROCUREMENT_TYPES.has(clean)
+    ? (clean as Tender['procurementType'])
+    : 'acik_ihale';
+}
+
+function normalizeTenderStatusValue(val?: string): TenderStatus {
+  const clean = clampString(val || '', 32);
+  return TENDER_STATUSES.has(clean) ? (clean as TenderStatus) : 'hazirlik';
+}
+
+function normalizeTenderLossReason(val?: string): TenderLossReason | '' {
+  const clean = clampString(val || '', 40);
+  return TENDER_LOSS_REASONS.has(clean) ? (clean as TenderLossReason | '') : '';
+}
+
+export interface BuildCreateTenderPayloadParams {
+  workspaceOwnerId: string;
+  currentUid: string;
+  input: TenderInput;
+  memberIds?: string[];
+  actor: ActorIdentity;
+}
+
+export function buildCreateTenderPayload(params: BuildCreateTenderPayloadParams) {
+  const validIdRegex = /^[a-zA-Z0-9_-]+$/;
+  const currentUid = clampString(params.currentUid, 128);
+  if (!currentUid || !validIdRegex.test(currentUid)) {
+    throw new Error('İhale oluşturmak için geçerli aktif oturum UID gereklidir.');
+  }
+  const effectiveOwnerId = clampString(params.workspaceOwnerId || currentUid, 128);
+  if (!validIdRegex.test(effectiveOwnerId)) {
+    throw new Error('Geçersiz çalışma alanı sahip kimliği (ownerId).');
+  }
+
+  const tenderDate = normalizeRequiredDateStr(params.input.tenderDate);
+  const trackingCode =
+    clampString(params.input.trackingCode, SCHEMA_LIMITS.TRACKING_CODE_MAX) ||
+    generateSyncedTrackingCode(tenderDate, []);
+  const title = clampString(params.input.title, SCHEMA_LIMITS.TITLE_MAX) || 'İhale Kaydı';
+  const authority =
+    clampString(params.input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'İhale Makamı';
+  const createdByEmail = clampString(
+    (params.actor.email || '').toLowerCase(),
+    SCHEMA_LIMITS.EMAIL_MAX
+  );
+  const createdByName = clampString(
+    params.actor.displayName || createdByEmail || 'Kullanıcı',
+    100
+  );
+
+  return {
+    ownerId: effectiveOwnerId,
+    trackingCode,
+    ikn: clampString(params.input.ikn, SCHEMA_LIMITS.IKN_MAX),
+    title,
+    authority,
+    tenderDate,
+    tenderTime: normalizeTenderTime(params.input.tenderTime),
+    location: clampString(params.input.location, SCHEMA_LIMITS.LOCATION_MAX),
+    procurementType: normalizeTenderProcurementType(params.input.procurementType),
+    estimatedAmount: finiteNonNegNumber(params.input.estimatedAmount),
+    bidBondAmount: finiteNonNegNumber(params.input.bidBondAmount),
+    currency: normalizeTenderCurrency(params.input.currency),
+    status: normalizeTenderStatusValue(params.input.status),
+    notes: clampString(params.input.notes, SCHEMA_LIMITS.NOTES_MAX),
+    checklist: normalizeTenderChecklist(params.input.checklist || DEFAULT_CHECKLIST),
+    winnerCompany: clampString(
+      params.input.winnerCompany || '',
+      SCHEMA_LIMITS.WINNER_COMPANY_MAX
+    ),
+    winningPrice: finiteNonNegNumber(params.input.winningPrice),
+    winningCurrency: normalizeWinningCurrency(params.input.winningCurrency),
+    lossReason: normalizeTenderLossReason(params.input.lossReason),
+    lossDetail: clampString(params.input.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX),
+    resultDate: normalizeOptionalDateStr(params.input.resultDate),
+    memberIds: buildMemberIds(effectiveOwnerId, params.memberIds, currentUid),
+    createdBy: currentUid,
+    createdByEmail,
+    createdByName,
+  };
+}
+
+export function buildUpdateTenderPayload(input: Partial<TenderInput>): Record<string, unknown> {
+  const updateData: Record<string, unknown> = {};
+  if (input.trackingCode !== undefined) {
+    const clean = clampString(input.trackingCode, SCHEMA_LIMITS.TRACKING_CODE_MAX);
+    if (clean) updateData.trackingCode = clean;
+  }
+  if (input.ikn !== undefined) updateData.ikn = clampString(input.ikn, SCHEMA_LIMITS.IKN_MAX);
+  if (input.title !== undefined) {
+    const clean = clampString(input.title, SCHEMA_LIMITS.TITLE_MAX);
+    if (clean) updateData.title = clean;
+  }
+  if (input.authority !== undefined) {
+    const clean = clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX);
+    if (clean) updateData.authority = clean;
+  }
+  if (input.tenderDate !== undefined) {
+    updateData.tenderDate = normalizeRequiredDateStr(input.tenderDate);
+  }
+  if (input.tenderTime !== undefined) {
+    updateData.tenderTime = normalizeTenderTime(input.tenderTime);
+  }
+  if (input.location !== undefined) {
+    updateData.location = clampString(input.location, SCHEMA_LIMITS.LOCATION_MAX);
+  }
+  if (input.procurementType !== undefined) {
+    updateData.procurementType = normalizeTenderProcurementType(input.procurementType);
+  }
+  if (input.estimatedAmount !== undefined) {
+    updateData.estimatedAmount = finiteNonNegNumber(input.estimatedAmount);
+  }
+  if (input.bidBondAmount !== undefined) {
+    updateData.bidBondAmount = finiteNonNegNumber(input.bidBondAmount);
+  }
+  if (input.currency !== undefined) {
+    updateData.currency = normalizeTenderCurrency(input.currency);
+  }
+  if (input.status !== undefined) {
+    updateData.status = normalizeTenderStatusValue(input.status);
+  }
+  if (input.notes !== undefined) {
+    updateData.notes = clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX);
+  }
+  if (input.checklist !== undefined) {
+    updateData.checklist = normalizeTenderChecklist(input.checklist);
+  }
+  if (input.winnerCompany !== undefined) {
+    updateData.winnerCompany = clampString(
+      input.winnerCompany,
+      SCHEMA_LIMITS.WINNER_COMPANY_MAX
+    );
+  }
+  if (input.winningPrice !== undefined) {
+    updateData.winningPrice = finiteNonNegNumber(input.winningPrice);
+  }
+  if (input.winningCurrency !== undefined) {
+    updateData.winningCurrency = normalizeWinningCurrency(input.winningCurrency);
+  }
+  if (input.lossReason !== undefined) {
+    updateData.lossReason = normalizeTenderLossReason(input.lossReason);
+  }
+  if (input.lossDetail !== undefined) {
+    updateData.lossDetail = clampString(input.lossDetail, SCHEMA_LIMITS.LOSS_DETAIL_MAX);
+  }
+  if (input.resultDate !== undefined) {
+    updateData.resultDate = normalizeOptionalDateStr(input.resultDate);
+  }
+  return updateData;
+}
+
 export async function createTender(
   workspaceOwnerId: string,
   input: TenderInput,
   memberIds?: string[],
   actor?: ActorIdentity
 ): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    throw new Error('İhale oluşturmak için aktif oturum gereklidir.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error('İhale oluşturmak için doğrulanmış e-posta adresi gereklidir.');
+  }
+
   const tenderId = makeSafeId('ih');
   const path = `tenders/${tenderId}`;
-  const members = buildMemberIds(workspaceOwnerId, memberIds);
   const resolvedActor = resolveActor(actor);
-  const payload: Record<string, unknown> = {
-    ownerId: workspaceOwnerId,
-    trackingCode: clampString(input.trackingCode, SCHEMA_LIMITS.TRACKING_CODE_MAX),
-    ikn: clampString(input.ikn, SCHEMA_LIMITS.IKN_MAX),
-    title: clampString(input.title, SCHEMA_LIMITS.TITLE_MAX),
-    authority: clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX),
-    tenderDate: input.tenderDate,
-    tenderTime: normalizeTenderTime(input.tenderTime),
-    location: clampString(input.location, SCHEMA_LIMITS.LOCATION_MAX),
-    procurementType: input.procurementType,
-    estimatedAmount: Math.max(0, Number(input.estimatedAmount) || 0),
-    bidBondAmount: Math.max(0, Number(input.bidBondAmount) || 0),
-    currency: input.currency,
-    status: input.status,
-    notes: clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX),
-    checklist: input.checklist || { ...DEFAULT_CHECKLIST },
-    winnerCompany: clampString(input.winnerCompany || '', SCHEMA_LIMITS.WINNER_COMPANY_MAX),
-    winningPrice: Math.max(0, Number(input.winningPrice) || 0),
-    winningCurrency: input.winningCurrency || '',
-    lossReason: input.lossReason || '',
-    lossDetail: clampString(input.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX),
-    resultDate: input.resultDate || '',
-    memberIds: members,
-    ...buildCreatorFields(actor),
+  const basePayload = buildCreateTenderPayload({
+    workspaceOwnerId,
+    currentUid: currentUser.uid,
+    input,
+    memberIds,
+    actor: resolvedActor,
+  });
+  const payload = {
+    ...basePayload,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1186,32 +1390,71 @@ export async function createTender(
   try {
     await setDoc(doc(db, 'tenders', tenderId), payload);
     await safeRecordAuditLog({
-      ownerId: workspaceOwnerId,
+      ownerId: basePayload.ownerId,
       tenderId,
       entityType: 'tender',
       entityId: tenderId,
-      entityTitle: clampString(`${input.trackingCode} · ${input.title}`, 200),
+      entityTitle: clampString(`${basePayload.trackingCode} · ${basePayload.title}`, 200),
       action: 'create',
-      summary: `${resolvedActor.displayName} tarafından "${clampString(input.title, 120)}" ihalesi oluşturuldu.`,
+      summary: `${resolvedActor.displayName} tarafından "${clampString(basePayload.title, 120)}" ihalesi oluşturuldu.`,
       changes: [
         {
           field: 'status',
           label: 'İlk Durum',
           oldValue: '-',
-          newValue: STATUS_LABELS[input.status] || input.status,
+          newValue: STATUS_LABELS[basePayload.status] || basePayload.status,
         },
         {
           field: 'tenderDate',
           label: 'İhale Tarihi',
           oldValue: '-',
-          newValue: `${input.tenderDate} ${input.tenderTime || '10:00'}`,
+          newValue: `${basePayload.tenderDate} ${basePayload.tenderTime}`,
         },
       ],
       actor: resolvedActor,
-      memberIds: members,
+      memberIds: basePayload.memberIds,
     });
     return tenderId;
   } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code.includes('permission-denied')) {
+      console.error('[CreateTender][RuleDiagnostic]', {
+        targetProject: firebaseTargetInfo.projectId,
+        targetDatabase: firebaseTargetInfo.firestoreDatabaseId,
+        authUid: currentUser.uid,
+        authEmail: currentUser.email,
+        emailVerified: currentUser.emailVerified,
+        ownerId: basePayload.ownerId,
+        createdBy: basePayload.createdBy,
+        createdByEmail: basePayload.createdByEmail,
+        tenderId,
+        payloadKeys: Object.keys(payload),
+        tenderDate: basePayload.tenderDate,
+        tenderTime: basePayload.tenderTime,
+        currency: basePayload.currency,
+        procurementType: basePayload.procurementType,
+        status: basePayload.status,
+        memberIdsCount: basePayload.memberIds.length,
+        checklistKeys: Object.keys(basePayload.checklist),
+        trackingCodeLen: basePayload.trackingCode.length,
+        titleLen: basePayload.title.length,
+        authorityLen: basePayload.authority.length,
+        iknLen: basePayload.ikn.length,
+        locationLen: basePayload.location.length,
+        notesLen: basePayload.notes.length,
+        createdByNameLen: basePayload.createdByName.length,
+        estimatedAmount: basePayload.estimatedAmount,
+        bidBondAmount: basePayload.bidBondAmount,
+        winningPrice: basePayload.winningPrice,
+        winningCurrency: basePayload.winningCurrency,
+        lossReason: basePayload.lossReason,
+        resultDate: basePayload.resultDate,
+        memberIdsValid: basePayload.memberIds.every((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
+      });
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -1230,47 +1473,9 @@ export async function updateTender(
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
   const updateData: Record<string, unknown> = {
+    ...buildUpdateTenderPayload(input),
     updatedAt: serverTimestamp(),
   };
-  if (input.trackingCode !== undefined)
-    updateData.trackingCode = clampString(
-      input.trackingCode,
-      SCHEMA_LIMITS.TRACKING_CODE_MAX
-    );
-  if (input.ikn !== undefined) updateData.ikn = clampString(input.ikn, SCHEMA_LIMITS.IKN_MAX);
-  if (input.title !== undefined)
-    updateData.title = clampString(input.title, SCHEMA_LIMITS.TITLE_MAX);
-  if (input.authority !== undefined)
-    updateData.authority = clampString(input.authority, SCHEMA_LIMITS.AUTHORITY_MAX);
-  if (input.tenderDate !== undefined) updateData.tenderDate = input.tenderDate;
-  if (input.tenderTime !== undefined)
-    updateData.tenderTime = normalizeTenderTime(input.tenderTime);
-  if (input.location !== undefined)
-    updateData.location = clampString(input.location, SCHEMA_LIMITS.LOCATION_MAX);
-  if (input.procurementType !== undefined)
-    updateData.procurementType = input.procurementType;
-  if (input.estimatedAmount !== undefined)
-    updateData.estimatedAmount = Math.max(0, Number(input.estimatedAmount) || 0);
-  if (input.bidBondAmount !== undefined)
-    updateData.bidBondAmount = Math.max(0, Number(input.bidBondAmount) || 0);
-  if (input.currency !== undefined) updateData.currency = input.currency;
-  if (input.status !== undefined) updateData.status = input.status;
-  if (input.notes !== undefined)
-    updateData.notes = clampString(input.notes, SCHEMA_LIMITS.NOTES_MAX);
-  if (input.checklist !== undefined) updateData.checklist = input.checklist;
-  if (input.winnerCompany !== undefined)
-    updateData.winnerCompany = clampString(
-      input.winnerCompany,
-      SCHEMA_LIMITS.WINNER_COMPANY_MAX
-    );
-  if (input.winningPrice !== undefined)
-    updateData.winningPrice = Math.max(0, Number(input.winningPrice) || 0);
-  if (input.winningCurrency !== undefined)
-    updateData.winningCurrency = input.winningCurrency || '';
-  if (input.lossReason !== undefined) updateData.lossReason = input.lossReason || '';
-  if (input.lossDetail !== undefined)
-    updateData.lossDetail = clampString(input.lossDetail, SCHEMA_LIMITS.LOSS_DETAIL_MAX);
-  if (input.resultDate !== undefined) updateData.resultDate = input.resultDate || '';
 
   try {
     await updateDoc(doc(db, 'tenders', tenderId), updateData);
@@ -1370,19 +1575,24 @@ export async function updateTenderOutcome(
   }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
-  const isLost = outcome.status === 'kaybedildi';
+  const normalizedStatus = normalizeTenderStatusValue(outcome.status);
+  const isLost = normalizedStatus === 'kaybedildi';
+  const normalizedResultDate = outcome.resultDate
+    ? normalizeOptionalDateStr(outcome.resultDate) || getTodayDateStr()
+    : getTodayDateStr();
+
   const payload: Record<string, unknown> = {
-    status: outcome.status,
+    status: normalizedStatus,
     winnerCompany: isLost
       ? clampString(outcome.winnerCompany || '', SCHEMA_LIMITS.WINNER_COMPANY_MAX)
       : '',
-    winningPrice: isLost ? Math.max(0, Number(outcome.winningPrice) || 0) : 0,
-    winningCurrency: isLost ? outcome.winningCurrency || '' : '',
-    lossReason: isLost ? outcome.lossReason || '' : '',
+    winningPrice: isLost ? finiteNonNegNumber(outcome.winningPrice) : 0,
+    winningCurrency: isLost ? normalizeWinningCurrency(outcome.winningCurrency) : '',
+    lossReason: isLost ? normalizeTenderLossReason(outcome.lossReason) : '',
     lossDetail: isLost
       ? clampString(outcome.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX)
       : '',
-    resultDate: outcome.resultDate || getTodayDateStr(),
+    resultDate: normalizedResultDate,
     updatedAt: serverTimestamp(),
   };
 
@@ -1391,17 +1601,17 @@ export async function updateTenderOutcome(
     const resolvedActor = resolveActor(options?.actor);
     const prev = options?.previousTender || null;
     const changes = computeTenderChanges(prev, {
-      status: outcome.status,
+      status: normalizedStatus,
       winnerCompany: payload.winnerCompany as string,
       winningPrice: payload.winningPrice as number,
-      winningCurrency: payload.winningCurrency as CurrencyCode,
+      winningCurrency: (payload.winningCurrency || undefined) as CurrencyCode | undefined,
       lossReason: payload.lossReason as TenderLossReason | '',
       lossDetail: payload.lossDetail as string,
       resultDate: payload.resultDate as string,
     });
     const nextTitle = prev?.title || 'İhale Kaydı';
     const nextCode = prev?.trackingCode || '';
-    const statusLabel = STATUS_LABELS[outcome.status] || outcome.status;
+    const statusLabel = STATUS_LABELS[normalizedStatus] || normalizedStatus;
     const summaryText =
       isLost && outcome.winnerCompany
         ? `${resolvedActor.displayName} sonucu "${statusLabel}" olarak işledi (Kazanan: ${outcome.winnerCompany}).`
@@ -1438,9 +1648,10 @@ export async function updateTenderChecklist(
   }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
+  const normalizedChecklist = normalizeTenderChecklist(checklist);
   try {
     await updateDoc(doc(db, 'tenders', tenderId), {
-      checklist,
+      checklist: normalizedChecklist,
       updatedAt: serverTimestamp(),
     });
     const ownerId =
@@ -1448,7 +1659,7 @@ export async function updateTenderChecklist(
     if (ownerId) {
       const resolvedActor = resolveActor(options?.actor);
       const changes = computeTenderChanges(options?.previousTender || null, {
-        checklist,
+        checklist: normalizedChecklist,
       });
       if (changes.length > 0) {
         const nextTitle = options?.previousTender?.title || 'İhale Kaydı';
@@ -1486,16 +1697,19 @@ export async function updateTenderStatus(
   }
 ): Promise<void> {
   const path = `tenders/${tenderId}`;
+  const normalizedStatus = normalizeTenderStatusValue(status);
   try {
     await updateDoc(doc(db, 'tenders', tenderId), {
-      status,
+      status: normalizedStatus,
       updatedAt: serverTimestamp(),
     });
     const ownerId =
       options?.workspaceOwnerId || options?.previousTender?.ownerId || '';
     if (ownerId) {
       const resolvedActor = resolveActor(options?.actor);
-      const changes = computeTenderChanges(options?.previousTender || null, { status });
+      const changes = computeTenderChanges(options?.previousTender || null, {
+        status: normalizedStatus,
+      });
       const nextTitle = options?.previousTender?.title || 'İhale Kaydı';
       const nextCode = options?.previousTender?.trackingCode || '';
       await safeRecordAuditLog({
@@ -5563,6 +5777,95 @@ export function subscribeTenderPricingSheets(
   );
 }
 
+export interface BuildTenderPricingSheetPayloadParams {
+  workspaceOwnerId: string;
+  currentUid: string;
+  input: TenderPricingSheetInput;
+  memberIds?: string[];
+  actor: ActorIdentity;
+}
+
+export function buildTenderPricingSheetPayload(
+  params: BuildTenderPricingSheetPayloadParams
+) {
+  const validIdRegex = /^[a-zA-Z0-9_-]+$/;
+  const currentUid = clampString(params.currentUid, 128);
+  if (!currentUid || !validIdRegex.test(currentUid)) {
+    throw new Error('Fiyat çalışması kaydetmek için geçerli aktif oturum UID gereklidir.');
+  }
+  const effectiveOwnerId = clampString(params.workspaceOwnerId || currentUid, 128);
+  if (!validIdRegex.test(effectiveOwnerId)) {
+    throw new Error('Geçersiz çalışma alanı sahip kimliği (ownerId).');
+  }
+  const tenderId = clampString(params.input.tenderId || '', 128);
+  if (!tenderId || !validIdRegex.test(tenderId)) {
+    throw new Error('Fiyat çalışması kaydetmek için geçerli bir ihale ID gereklidir.');
+  }
+
+  const sheetId = `prc_${tenderId}`;
+  const basis: VatFinancingBasis =
+    params.input.vatFinancingBasis === 'kdv_tutari' ? 'kdv_tutari' : 'maliyet';
+  const currency = normalizeTenderCurrency(params.input.currency);
+  const cleanItems = sanitizePricingItems(params.input.items, basis);
+  const totals = summarizePricingItems(cleanItems);
+
+  const createdByEmail = clampString(
+    (params.actor.email || '').toLowerCase(),
+    SCHEMA_LIMITS.EMAIL_MAX
+  );
+  const createdByName = clampString(
+    params.actor.displayName || createdByEmail || 'Kullanıcı',
+    100
+  );
+
+  const corePayload = {
+    tenderTrackingCode: clampString(
+      params.input.tenderTrackingCode || '',
+      SCHEMA_LIMITS.TRACKING_CODE_MAX
+    ),
+    tenderTitle:
+      clampString(params.input.tenderTitle || '', SCHEMA_LIMITS.TITLE_MAX) ||
+      'İhale Fiyat Çalışması',
+    currency,
+    annualFinancingRate: Math.min(500, finiteNonNegNumber(params.input.annualFinancingRate)),
+    defaultDeliveryDays: Math.min(
+      3650,
+      Math.round(finiteNonNegNumber(params.input.defaultDeliveryDays))
+    ),
+    vatFinancingBasis: basis,
+    notes: clampString(params.input.notes || '', SCHEMA_LIMITS.NOTES_MAX),
+    items: cleanItems,
+    totalCost: finiteNonNegNumber(totals.totalCost),
+    totalProfit: finiteNonNegNumber(totals.totalProfit),
+    totalDeliveryFinancing: finiteNonNegNumber(totals.totalDeliveryFinancing),
+    totalTaxes: finiteNonNegNumber(totals.totalTaxes),
+    totalShipping: finiteNonNegNumber(totals.totalShipping),
+    totalVatFinancing: finiteNonNegNumber(totals.totalVatFinancing),
+    totalBidNet: finiteNonNegNumber(totals.totalBidNet),
+    totalVat: finiteNonNegNumber(totals.totalVat),
+    totalBidGross: finiteNonNegNumber(totals.totalBidGross),
+    memberIds: buildMemberIds(effectiveOwnerId, params.memberIds, currentUid),
+  };
+
+  return {
+    sheetId,
+    effectiveOwnerId,
+    tenderId,
+    corePayload,
+    createPayloadBase: {
+      ownerId: effectiveOwnerId,
+      tenderId,
+      ...corePayload,
+      createdBy: currentUid,
+      createdByEmail,
+      createdByName,
+    },
+    updatePayloadBase: {
+      ...corePayload,
+    },
+  };
+}
+
 export async function saveTenderPricingSheet(
   workspaceOwnerId: string,
   input: TenderPricingSheetInput,
@@ -5570,56 +5873,34 @@ export async function saveTenderPricingSheet(
   actor?: ActorIdentity,
   hasExistingSheet?: boolean
 ): Promise<string> {
-  const sheetId = `prc_${input.tenderId}`;
-  const path = `tenderPricingSheets/${sheetId}`;
-  const sheetRef = doc(db, 'tenderPricingSheets', sheetId);
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    throw new Error('Fiyat çalışması kaydetmek için aktif oturum gereklidir.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error('Fiyat çalışması kaydetmek için doğrulanmış e-posta adresi gereklidir.');
+  }
 
-  const basis: VatFinancingBasis =
-    input.vatFinancingBasis === 'kdv_tutari' ? 'kdv_tutari' : 'maliyet';
-  const currency: CurrencyCode =
-    input.currency === 'USD' || input.currency === 'EUR' ? input.currency : 'TRY';
-  const cleanItems = sanitizePricingItems(input.items, basis);
-  const totals = summarizePricingItems(cleanItems);
+  const resolvedActor = resolveActor(actor);
+  const built = buildTenderPricingSheetPayload({
+    workspaceOwnerId,
+    currentUid: currentUser.uid,
+    input,
+    memberIds,
+    actor: resolvedActor,
+  });
 
-  const corePayload = {
-    tenderTrackingCode: clampString(
-      input.tenderTrackingCode || '',
-      SCHEMA_LIMITS.TRACKING_CODE_MAX
-    ),
-    tenderTitle:
-      clampString(input.tenderTitle || '', SCHEMA_LIMITS.TITLE_MAX) || 'İhale Fiyat Çalışması',
-    currency,
-    annualFinancingRate: Math.max(0, Math.min(500, Number(input.annualFinancingRate) || 0)),
-    defaultDeliveryDays: Math.max(
-      0,
-      Math.min(3650, Math.round(Number(input.defaultDeliveryDays) || 0))
-    ),
-    vatFinancingBasis: basis,
-    notes: clampString(input.notes || '', SCHEMA_LIMITS.NOTES_MAX),
-    items: cleanItems,
-    totalCost: Math.max(0, Number(totals.totalCost) || 0),
-    totalProfit: Math.max(0, Number(totals.totalProfit) || 0),
-    totalDeliveryFinancing: Math.max(0, Number(totals.totalDeliveryFinancing) || 0),
-    totalTaxes: Math.max(0, Number(totals.totalTaxes) || 0),
-    totalShipping: Math.max(0, Number(totals.totalShipping) || 0),
-    totalVatFinancing: Math.max(0, Number(totals.totalVatFinancing) || 0),
-    totalBidNet: Math.max(0, Number(totals.totalBidNet) || 0),
-    totalVat: Math.max(0, Number(totals.totalVat) || 0),
-    totalBidGross: Math.max(0, Number(totals.totalBidGross) || 0),
-    memberIds: buildMemberIds(workspaceOwnerId, memberIds),
-  };
+  const path = `tenderPricingSheets/${built.sheetId}`;
+  const sheetRef = doc(db, 'tenderPricingSheets', built.sheetId);
 
   const createPayload = {
-    ownerId: workspaceOwnerId,
-    tenderId: input.tenderId,
-    ...corePayload,
-    ...buildCreatorFields(actor),
+    ...built.createPayloadBase,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   const updatePayload = {
-    ...corePayload,
+    ...built.updatePayloadBase,
     updatedAt: serverTimestamp(),
   };
 
@@ -5635,8 +5916,6 @@ export async function saveTenderPricingSheet(
           throw err;
         }
       }
-    } else if (hasExistingSheet === false) {
-      await setDoc(sheetRef, createPayload);
     } else {
       const existing = await getDoc(sheetRef);
       if (existing.exists()) {
@@ -5645,8 +5924,25 @@ export async function saveTenderPricingSheet(
         await setDoc(sheetRef, createPayload);
       }
     }
-    return sheetId;
+    return built.sheetId;
   } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code.includes('permission-denied')) {
+      console.error('[SaveTenderPricingSheet][RuleDiagnostic]', {
+        targetProject: firebaseTargetInfo.projectId,
+        targetDatabase: firebaseTargetInfo.firestoreDatabaseId,
+        authUid: currentUser.uid,
+        authEmail: currentUser.email,
+        emailVerified: currentUser.emailVerified,
+        ownerId: built.effectiveOwnerId,
+        tenderId: built.tenderId,
+        sheetId: built.sheetId,
+        hasExistingSheet,
+      });
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

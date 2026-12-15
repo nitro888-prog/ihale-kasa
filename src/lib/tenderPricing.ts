@@ -32,6 +32,11 @@ export function calcVat180FinancingPct(
   return round2(safeAnnual * halfYearRatio * (safeVat / 100));
 }
 
+function finiteNonNeg(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
 export function computeTenderPricingItem(
   raw: Omit<
     TenderPricingItem,
@@ -47,16 +52,16 @@ export function computeTenderPricingItem(
   >,
   vatFinancingBasis: VatFinancingBasis
 ): TenderPricingItem {
-  const quantity = Math.max(0, Number(raw.quantity) || 0);
-  const unitCost = Math.max(0, Number(raw.unitCost) || 0);
-  const profitRate = Math.max(0, Math.min(1000, Number(raw.profitRate) || 0));
-  const deliveryDays = Math.max(0, Math.min(3650, Math.round(Number(raw.deliveryDays) || 0)));
-  const financingRate = Math.max(0, Math.min(500, Number(raw.financingRate) || 0));
-  const taxRate = Math.max(0, Math.min(500, Number(raw.taxRate) || 0));
-  const shippingAmount = Math.max(0, Number(raw.shippingAmount) || 0);
-  const vatRate = Math.max(0, Math.min(100, Number(raw.vatRate) || 0));
+  const quantity = finiteNonNeg(raw.quantity);
+  const unitCost = finiteNonNeg(raw.unitCost);
+  const profitRate = Math.min(1000, finiteNonNeg(raw.profitRate));
+  const deliveryDays = Math.min(3650, Math.round(finiteNonNeg(raw.deliveryDays)));
+  const financingRate = Math.min(500, finiteNonNeg(raw.financingRate));
+  const taxRate = Math.min(500, finiteNonNeg(raw.taxRate));
+  const shippingAmount = finiteNonNeg(raw.shippingAmount);
+  const vatRate = Math.min(100, finiteNonNeg(raw.vatRate));
   const vatFinancing180Enabled = Boolean(raw.vatFinancing180Enabled);
-  const vatFinancingRate = Math.max(0, Math.min(500, Number(raw.vatFinancingRate) || 0));
+  const vatFinancingRate = Math.min(500, finiteNonNeg(raw.vatFinancingRate));
 
   const costTotal = round2(quantity * unitCost);
   const profitAmount = round2(costTotal * (profitRate / 100));

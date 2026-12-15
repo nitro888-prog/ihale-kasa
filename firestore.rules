@@ -106,7 +106,7 @@ service cloud.firestore {
 
     function isAdminOfExisting() {
       return isBootstrapAdmin()
-        || ('ownerId' in existing() && isWorkspaceAdmin(existing().ownerId));
+        || (resource != null && 'ownerId' in existing() && isWorkspaceAdmin(existing().ownerId));
     }
 
     function hasWorkspacePermission(workspaceOwnerId, permKey) {
@@ -223,83 +223,10 @@ service cloud.firestore {
         && (!('canManagePricing' in p) || p.canManagePricing is bool);
     }
 
-    function isValidMemberIdEntry(list, idx) {
-      return list.size() <= idx || (list[idx] is string && list[idx].size() >= 1 && list[idx].size() <= 128);
-    }
-
     function isValidMemberIdsList(list) {
       return list is list
         && list.size() <= 50
-        && isValidMemberIdEntry(list, 0)
-        && (list.size() <= 1 || isValidMemberIdEntry(list, 1))
-        && (list.size() <= 2 || isValidMemberIdEntry(list, 2))
-        && (list.size() <= 3 || isValidMemberIdEntry(list, 3))
-        && (list.size() <= 4 || isValidMemberIdEntry(list, 4))
-        && (
-          list.size() <= 5 || (
-            isValidMemberIdEntry(list, 5)
-            && isValidMemberIdEntry(list, 6)
-            && isValidMemberIdEntry(list, 7)
-            && isValidMemberIdEntry(list, 8)
-            && isValidMemberIdEntry(list, 9)
-          )
-        )
-        && (
-          list.size() <= 10 || (
-            isValidMemberIdEntry(list, 10)
-            && isValidMemberIdEntry(list, 11)
-            && isValidMemberIdEntry(list, 12)
-            && isValidMemberIdEntry(list, 13)
-            && isValidMemberIdEntry(list, 14)
-            && isValidMemberIdEntry(list, 15)
-            && isValidMemberIdEntry(list, 16)
-            && isValidMemberIdEntry(list, 17)
-            && isValidMemberIdEntry(list, 18)
-            && isValidMemberIdEntry(list, 19)
-          )
-        )
-        && (
-          list.size() <= 20 || (
-            isValidMemberIdEntry(list, 20)
-            && isValidMemberIdEntry(list, 21)
-            && isValidMemberIdEntry(list, 22)
-            && isValidMemberIdEntry(list, 23)
-            && isValidMemberIdEntry(list, 24)
-            && isValidMemberIdEntry(list, 25)
-            && isValidMemberIdEntry(list, 26)
-            && isValidMemberIdEntry(list, 27)
-            && isValidMemberIdEntry(list, 28)
-            && isValidMemberIdEntry(list, 29)
-          )
-        )
-        && (
-          list.size() <= 30 || (
-            isValidMemberIdEntry(list, 30)
-            && isValidMemberIdEntry(list, 31)
-            && isValidMemberIdEntry(list, 32)
-            && isValidMemberIdEntry(list, 33)
-            && isValidMemberIdEntry(list, 34)
-            && isValidMemberIdEntry(list, 35)
-            && isValidMemberIdEntry(list, 36)
-            && isValidMemberIdEntry(list, 37)
-            && isValidMemberIdEntry(list, 38)
-            && isValidMemberIdEntry(list, 39)
-          )
-        )
-        && (
-          list.size() <= 40 || (
-            isValidMemberIdEntry(list, 40)
-            && isValidMemberIdEntry(list, 41)
-            && isValidMemberIdEntry(list, 42)
-            && isValidMemberIdEntry(list, 43)
-            && isValidMemberIdEntry(list, 44)
-            && isValidMemberIdEntry(list, 45)
-            && isValidMemberIdEntry(list, 46)
-            && isValidMemberIdEntry(list, 47)
-            && isValidMemberIdEntry(list, 48)
-            && isValidMemberIdEntry(list, 49)
-          )
-        );
+        && (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 128));
     }
 
     function isValidMemberIds(data) {
@@ -985,14 +912,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidTenderPricingSheet(data) {
+    function isValidTenderPricingSheetBase(data, requireCreatedAt) {
       return data.keys().hasAll([
           'ownerId', 'tenderId', 'tenderTrackingCode', 'tenderTitle', 'currency',
           'annualFinancingRate', 'defaultDeliveryDays', 'vatFinancingBasis', 'notes',
           'items', 'totalCost', 'totalProfit', 'totalDeliveryFinancing', 'totalTaxes',
           'totalShipping', 'totalVatFinancing', 'totalBidNet', 'totalVat', 'totalBidGross',
-          'createdAt', 'updatedAt'
+          'updatedAt'
         ])
+        && (!requireCreatedAt || ('createdAt' in data && data.createdAt is timestamp))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp)
         && data.keys().hasOnly([
           'ownerId', 'tenderId', 'tenderTrackingCode', 'tenderTitle', 'currency',
           'annualFinancingRate', 'defaultDeliveryDays', 'vatFinancingBasis', 'notes',
@@ -1022,8 +951,11 @@ service cloud.firestore {
         && data.totalBidGross is number && data.totalBidGross >= 0
         && isValidMemberIds(data)
         && isValidOptionalCreatorFields(data)
-        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidTenderPricingSheet(data) {
+      return isValidTenderPricingSheetBase(data, true);
     }
 
     function isValidProjectTransaction(data) {
@@ -1365,7 +1297,7 @@ service cloud.firestore {
 
     // 0B. Email Pre-Authorization Invites
     match /userInvites/{inviteId} {
-      allow get: if isVerified() && isValidId(inviteId) && (isAdmin() || existing().email.lower() == request.auth.token.email.lower());
+      allow get: if isVerified() && isValidId(inviteId) && (resource == null || isAdmin() || existing().email.lower() == request.auth.token.email.lower());
       allow list: if isVerified() && (
         resource.data.email == request.auth.token.email.lower()
         || resource.data.invitedBy == request.auth.uid
@@ -1426,8 +1358,9 @@ service cloud.firestore {
     match /companyProfiles/{userId} {
       allow get: if isVerified() && isValidId(userId) && isActiveMemberOf(userId);
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(userId)
@@ -1459,7 +1392,7 @@ service cloud.firestore {
 
     // 2. Tenders Collection
     match /tenders/{tenderId} {
-      allow get: if isVerified() && isValidId(tenderId) && (isAdminOfExisting() || ('ownerId' in existing() && isActiveMemberOf(existing().ownerId)));
+      allow get: if isVerified() && isValidId(tenderId) && (resource == null || isAdminOfExisting() || ('ownerId' in existing() && isActiveMemberOf(existing().ownerId)));
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
@@ -1471,7 +1404,10 @@ service cloud.firestore {
         && hasValidCreatorOnCreate(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && hasWorkspacePermission(incoming().ownerId, 'canCreateTender');
+        && (
+          isBootstrapAdmin()
+          || hasWorkspacePermission(incoming().ownerId, 'canCreateTender')
+        );
       allow update: if isVerified() && isValidId(tenderId)
         && incoming().ownerId == existing().ownerId
         && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
@@ -1509,7 +1445,7 @@ service cloud.firestore {
         allow get: if isVerified()
           && isValidId(tenderId)
           && isValidId(analysisId)
-          && (isAdminOfExisting() || canReadTender(tenderId));
+          && (resource == null || isAdminOfExisting() || canReadTender(tenderId));
         allow list: if isVerified()
           && isValidId(tenderId)
           && (
@@ -1563,7 +1499,7 @@ service cloud.firestore {
       // 3. Tender Documents Subcollection
       match /documents/{docId} {
         allow get: if isVerified() && isValidId(tenderId) && isValidId(docId)
-          && (isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTender(tenderId)));
+          && (resource == null || isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTender(tenderId)));
         allow list: if isVerified() && (
           isBootstrapAdmin()
           || resource.data.ownerId == request.auth.uid
@@ -1612,7 +1548,7 @@ service cloud.firestore {
         // 4. Tender Document Binary Chunks Subcollection
         match /chunks/{chunkId} {
           allow get: if isVerified() && isValidId(tenderId) && isValidId(docId) && isValidId(chunkId)
-            && (isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTenderDoc(tenderId, docId)));
+            && (resource == null || isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadTenderDoc(tenderId, docId)));
           allow list: if isVerified() && (
             isBootstrapAdmin()
             || resource.data.ownerId == request.auth.uid
@@ -1649,10 +1585,11 @@ service cloud.firestore {
 
     // 5. Company Master Vault Collection
     match /companyVault/{docId} {
-      allow get: if isVerified() && isValidId(docId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(docId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(docId)
@@ -1688,10 +1625,11 @@ service cloud.firestore {
       // 6. Company Master Vault Binary Chunks Subcollection
       match /chunks/{chunkId} {
         allow get: if isVerified() && isValidId(docId) && isValidId(chunkId)
-          && isActiveMemberOf(existing().ownerId) && canReadCompanyVaultDoc(docId);
+          && (resource == null || isAdminOfExisting() || (isActiveMemberOf(existing().ownerId) && canReadCompanyVaultDoc(docId)));
         allow list: if isVerified() && (
-          resource.data.ownerId == request.auth.uid
-          || isActiveMemberOf(resource.data.ownerId)
+          isBootstrapAdmin()
+          || resource.data.ownerId == request.auth.uid
+          || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
           || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
         );
         allow create: if isVerified() && isValidId(docId) && isValidId(chunkId)
@@ -1720,10 +1658,11 @@ service cloud.firestore {
 
     // 7. Bid Products (Quoted Products Cards)
     match /bidProducts/{productId} {
-      allow get: if isVerified() && isValidId(productId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(productId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(productId)
@@ -1767,10 +1706,11 @@ service cloud.firestore {
 
     // 7B. Accounting Companies (Ön Muhasebe Cari Firmalar)
     match /accountingCompanies/{companyId} {
-      allow get: if isVerified() && isValidId(companyId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(companyId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(companyId)
@@ -1807,10 +1747,11 @@ service cloud.firestore {
 
     // 7C. Accounting Entries (Ön Muhasebe Faturalar, Tahsilatlar, Ödemeler, Giderler)
     match /accountingEntries/{entryId} {
-      allow get: if isVerified() && isValidId(entryId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(entryId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(entryId)
@@ -1858,10 +1799,11 @@ service cloud.firestore {
 
     // 7D. Accounting Cheques (Ön Muhasebe Alınan ve Verilen Çekler)
     match /accountingCheques/{chequeId} {
-      allow get: if isVerified() && isValidId(chequeId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(chequeId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(chequeId)
@@ -1907,10 +1849,11 @@ service cloud.firestore {
 
     // 7D-2. Accounting Accounts (Kasa, Banka, Kredi Kartı ve POS Hesapları)
     match /accountingAccounts/{accountId} {
-      allow get: if isVerified() && isValidId(accountId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(accountId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(accountId)
@@ -1953,10 +1896,11 @@ service cloud.firestore {
 
     // 7D-3. Accounting Transfers (Hesaplar Arası Virman ve Kart Borcu Ödeme)
     match /accountingTransfers/{transferId} {
-      allow get: if isVerified() && isValidId(transferId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(transferId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(transferId)
@@ -1982,10 +1926,11 @@ service cloud.firestore {
 
     // 7D-4. Accounting Recurring (Düzenli Gider, Gelir ve Taksit Planları)
     match /accountingRecurring/{recurringId} {
-      allow get: if isVerified() && isValidId(recurringId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(recurringId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(recurringId)
@@ -2024,10 +1969,11 @@ service cloud.firestore {
 
     // 7D-5. Accounting Goals (Aylık Bütçe Limitleri ve Rezerv / Birikim Kasaları)
     match /accountingGoals/{goalId} {
-      allow get: if isVerified() && isValidId(goalId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(goalId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(goalId)
@@ -2071,7 +2017,9 @@ service cloud.firestore {
     // 7E. Projects (Proje Yönetimi - Çoklu yönetici destekli ve sadeleştirilmiş yetkilendirme)
     match /projects/{projectId} {
       allow get: if isVerified() && isValidId(projectId) && (
-        hasProjectsViewPermission(existing().ownerId)
+        resource == null
+        || isAdminOfExisting()
+        || hasProjectsViewPermission(existing().ownerId)
         || isProjectDocManager(existing())
       );
       allow list: if isVerified() && canQueryProjectsScreen() && (
@@ -2121,7 +2069,7 @@ service cloud.firestore {
 
     // 7F. Project Transactions (Gelen Faturalar, Kesilen Faturalar, Proje Giderleri)
     match /projectTransactions/{txId} {
-      allow get: if isVerified() && isValidId(txId) && hasProjectsViewPermission(existing().ownerId);
+      allow get: if isVerified() && isValidId(txId) && (resource == null || isAdminOfExisting() || hasProjectsViewPermission(existing().ownerId));
       allow list: if isVerified() && canQueryProjectsScreen() && (
         resource.data.ownerId == request.auth.uid
         || isActiveMemberOf(resource.data.ownerId)
@@ -2174,10 +2122,11 @@ service cloud.firestore {
 
     // 7G. Sales Quotes & Proforma Invoices (Özel Sektör Teklif ve Proforma)
     match /salesQuotes/{quoteId} {
-      allow get: if isVerified() && isValidId(quoteId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(quoteId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 100 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(quoteId)
@@ -2234,28 +2183,23 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && hasPricingPermission(incoming().ownerId);
       allow update: if isVerified() && isValidId(sheetId)
-        && isValidTenderPricingSheet(incoming())
+        && isValidTenderPricingSheetBase(incoming(), 'createdAt' in existing())
         && incoming().ownerId == existing().ownerId
         && incoming().tenderId == existing().tenderId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || (('createdAt' in incoming()) && incoming().createdAt == existing().createdAt))
         && preservesCreatorOnUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
         && (
-          (
-            isWorkspaceAdmin(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
-          )
-          || (
-            hasPricingPermission(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'tenderTrackingCode', 'tenderTitle', 'currency',
-              'annualFinancingRate', 'defaultDeliveryDays', 'vatFinancingBasis', 'notes',
-              'items', 'totalCost', 'totalProfit', 'totalDeliveryFinancing', 'totalTaxes',
-              'totalShipping', 'totalVatFinancing', 'totalBidNet', 'totalVat', 'totalBidGross',
-              'memberIds', 'updatedAt'
-            ])
-          )
-        );
+          isWorkspaceAdmin(existing().ownerId)
+          || hasPricingPermission(existing().ownerId)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tenderTrackingCode', 'tenderTitle', 'currency',
+          'annualFinancingRate', 'defaultDeliveryDays', 'vatFinancingBasis', 'notes',
+          'items', 'totalCost', 'totalProfit', 'totalDeliveryFinancing', 'totalTaxes',
+          'totalShipping', 'totalVatFinancing', 'totalBidNet', 'totalVat', 'totalBidGross',
+          'memberIds', 'updatedAt'
+        ]);
       allow delete: if isVerified() && isValidId(sheetId)
         && (
           isAdminOfExisting()
@@ -2265,7 +2209,7 @@ service cloud.firestore {
 
     // 8. Recycle Bin (Geri Dönüşüm Kutusu)
     match /recycleBin/{trashId} {
-      allow get: if isVerified() && isValidId(trashId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
+      allow get: if isVerified() && isValidId(trashId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
@@ -2311,8 +2255,7 @@ service cloud.firestore {
 
       match /chunks/{chunkId} {
         allow get: if isVerified() && isValidId(trashId) && isValidId(chunkId)
-          && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId))
-          && exists(/databases/$(database)/documents/recycleBin/$(trashId));
+          && (resource == null || ((isAdminOfExisting() || isActiveMemberOf(existing().ownerId)) && exists(/databases/$(database)/documents/recycleBin/$(trashId))));
         allow list: if isVerified() && (
           isBootstrapAdmin()
           || resource.data.ownerId == request.auth.uid
@@ -2348,7 +2291,7 @@ service cloud.firestore {
 
     // 9. Audit Logs (Append-Only İşlem Kaydı - Yalnızca Yönetici Temizleyebilir)
     match /auditLogs/{logId} {
-      allow get: if isVerified() && isValidId(logId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
+      allow get: if isVerified() && isValidId(logId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid
@@ -2365,10 +2308,11 @@ service cloud.firestore {
 
     // 10. Workspace Members Directory (Rol & Görev Listesi — PII e-posta/telefon içermez)
     match /workspaceMembers/{memberId} {
-      allow get: if isVerified() && isValidId(memberId) && isActiveMemberOf(existing().ownerId);
+      allow get: if isVerified() && isValidId(memberId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
-        || isActiveMemberOf(resource.data.ownerId)
+        isBootstrapAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || ('ownerId' in resource.data && (isWorkspaceAdmin(resource.data.ownerId) || isActiveMemberOf(resource.data.ownerId)))
         || ('memberIds' in resource.data && resource.data.memberIds is list && resource.data.memberIds.size() <= 50 && request.auth.uid in resource.data.memberIds)
       );
       allow create: if isVerified() && isValidId(memberId)
@@ -2395,7 +2339,7 @@ service cloud.firestore {
 
     // 11. Delete Requests (Yetkisi Olmayan Kullanıcıların Yönetici Onaylı Silme Talepleri)
     match /deleteRequests/{requestId} {
-      allow get: if isVerified() && isValidId(requestId) && (isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
+      allow get: if isVerified() && isValidId(requestId) && (resource == null || isAdminOfExisting() || isActiveMemberOf(existing().ownerId));
       allow list: if isVerified() && (
         isBootstrapAdmin()
         || resource.data.ownerId == request.auth.uid

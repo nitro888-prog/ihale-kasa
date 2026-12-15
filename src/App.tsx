@@ -2605,7 +2605,7 @@ export default function App() {
               pricingSheets={pricingSheets}
               companyProfile={companyProfile}
               canManagePricing={canManagePricing}
-              canManageProducts={permissions.canManageProducts}
+              canManageProducts={isAdmin || permissions.canManageProducts}
               initialTenderId={pricingTargetTenderId}
               onSaveSheet={handleSavePricingSheet}
               onOpenTenderDetail={(id) => setDetailTenderId(id)}
