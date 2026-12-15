@@ -115,8 +115,9 @@ function makeSafeId(prefix: string): string {
   return `${prefix}_${rand}`;
 }
 
-function clampString(val: string, max: number): string {
-  return (val || '').trim().slice(0, max);
+function clampString(val: unknown, max: number): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, max);
 }
 
 function normalizeTenderTime(val?: string): string {
@@ -174,12 +175,18 @@ export function buildMemberIds(
 ): string[] {
   const set = new Set<string>();
   const validIdRegex = /^[a-zA-Z0-9_-]{1,128}$/;
-  if (workspaceOwnerId && validIdRegex.test(workspaceOwnerId)) set.add(workspaceOwnerId);
-  const effectiveActorUid = actorUid ?? auth.currentUser?.uid;
-  if (effectiveActorUid && validIdRegex.test(effectiveActorUid)) set.add(effectiveActorUid);
-  if (extraMemberIds) {
+  const pushId = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (trimmed && validIdRegex.test(trimmed)) {
+      set.add(trimmed);
+    }
+  };
+  pushId(workspaceOwnerId);
+  pushId(actorUid ?? auth.currentUser?.uid);
+  if (Array.isArray(extraMemberIds)) {
     for (const id of extraMemberIds) {
-      if (id && typeof id === 'string' && validIdRegex.test(id)) set.add(id);
+      pushId(id);
     }
   }
   return Array.from(set).slice(0, 50);
@@ -696,12 +703,16 @@ export async function updateUserAuthorization(
     updates.role === 'admin'
       ? { ...FULL_PERMISSIONS }
       : sanitizePermissions(updates.permissions);
+  const cleanWorkspaceOwnerId = sanitizeSafeId(
+    workspaceOwnerId || targetUser.workspaceOwnerId,
+    targetUser.uid
+  );
   const nextWorkspaceOwnerId =
     updates.status === 'active'
-      ? workspaceOwnerId || targetUser.workspaceOwnerId
-      : targetUser.workspaceOwnerId;
+      ? cleanWorkspaceOwnerId
+      : clampString(targetUser.workspaceOwnerId, 128);
   const normalizedManagers = Array.from(
-    new Set([workspaceOwnerId, adminUid, ...managerUids].filter(Boolean))
+    new Set([cleanWorkspaceOwnerId, adminUid, ...managerUids].filter((id) => typeof id === 'string' && id.trim().length > 0))
   ).slice(0, 20);
 
   try {
@@ -1179,8 +1190,16 @@ const TENDER_LOSS_REASONS = new Set([
 const TENDER_CURRENCY_CODES = new Set(['TRY', 'USD', 'EUR']);
 
 function finiteNonNegNumber(val: unknown): number {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(0, n) : 0;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val >= 0 ? val : 0;
+  }
+  if (typeof val === 'string') {
+    const normalized = val.trim().replace(/\s+/g, '').replace(',', '.');
+    if (!normalized) return 0;
+    const n = Number(normalized);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  return 0;
 }
 
 export function normalizeTenderChecklist(c?: Partial<TenderChecklist>): TenderChecklist {
@@ -1194,30 +1213,30 @@ export function normalizeTenderChecklist(c?: Partial<TenderChecklist>): TenderCh
   };
 }
 
-function normalizeTenderCurrency(val?: string): CurrencyCode {
-  const upper = clampString(val || '', 3).toUpperCase();
+function normalizeTenderCurrency(val?: unknown): CurrencyCode {
+  const upper = clampString(val, 3).toUpperCase();
   return TENDER_CURRENCY_CODES.has(upper) ? (upper as CurrencyCode) : 'TRY';
 }
 
-function normalizeWinningCurrency(val?: string): CurrencyCode | '' {
-  const upper = clampString(val || '', 3).toUpperCase();
+function normalizeWinningCurrency(val?: unknown): CurrencyCode | '' {
+  const upper = clampString(val, 3).toUpperCase();
   return TENDER_CURRENCY_CODES.has(upper) ? (upper as CurrencyCode) : '';
 }
 
-function normalizeTenderProcurementType(val?: string): Tender['procurementType'] {
-  const clean = clampString(val || '', 32);
+function normalizeTenderProcurementType(val?: unknown): Tender['procurementType'] {
+  const clean = clampString(val, 32);
   return TENDER_PROCUREMENT_TYPES.has(clean)
     ? (clean as Tender['procurementType'])
     : 'acik_ihale';
 }
 
-function normalizeTenderStatusValue(val?: string): TenderStatus {
-  const clean = clampString(val || '', 32);
+function normalizeTenderStatusValue(val?: unknown): TenderStatus {
+  const clean = clampString(val, 32);
   return TENDER_STATUSES.has(clean) ? (clean as TenderStatus) : 'hazirlik';
 }
 
-function normalizeTenderLossReason(val?: string): TenderLossReason | '' {
-  const clean = clampString(val || '', 40);
+function normalizeTenderLossReason(val?: unknown): TenderLossReason | '' {
+  const clean = clampString(val, 40);
   return TENDER_LOSS_REASONS.has(clean) ? (clean as TenderLossReason | '') : '';
 }
 
@@ -1248,13 +1267,14 @@ export function buildCreateTenderPayload(params: BuildCreateTenderPayloadParams)
   const authority =
     clampString(params.input.authority, SCHEMA_LIMITS.AUTHORITY_MAX) || 'İhale Makamı';
   const createdByEmail = clampString(
-    (params.actor.email || '').toLowerCase(),
+    typeof params.actor.email === 'string' ? params.actor.email.toLowerCase() : '',
     SCHEMA_LIMITS.EMAIL_MAX
   );
   const createdByName = clampString(
     params.actor.displayName || createdByEmail || 'Kullanıcı',
     100
   );
+  const cleanMemberIds = buildMemberIds(effectiveOwnerId, params.memberIds, currentUid);
 
   return {
     ownerId: effectiveOwnerId,
@@ -1273,15 +1293,15 @@ export function buildCreateTenderPayload(params: BuildCreateTenderPayloadParams)
     notes: clampString(params.input.notes, SCHEMA_LIMITS.NOTES_MAX),
     checklist: normalizeTenderChecklist(params.input.checklist || DEFAULT_CHECKLIST),
     winnerCompany: clampString(
-      params.input.winnerCompany || '',
+      params.input.winnerCompany,
       SCHEMA_LIMITS.WINNER_COMPANY_MAX
     ),
     winningPrice: finiteNonNegNumber(params.input.winningPrice),
     winningCurrency: normalizeWinningCurrency(params.input.winningCurrency),
     lossReason: normalizeTenderLossReason(params.input.lossReason),
-    lossDetail: clampString(params.input.lossDetail || '', SCHEMA_LIMITS.LOSS_DETAIL_MAX),
+    lossDetail: clampString(params.input.lossDetail, SCHEMA_LIMITS.LOSS_DETAIL_MAX),
     resultDate: normalizeOptionalDateStr(params.input.resultDate),
-    memberIds: buildMemberIds(effectiveOwnerId, params.memberIds, currentUid),
+    memberIds: cleanMemberIds,
     createdBy: currentUid,
     createdByEmail,
     createdByName,
@@ -1500,7 +1520,22 @@ export async function createTender(
           typeof basePayload.bidBondAmount === 'number' &&
           Number.isFinite(basePayload.bidBondAmount) &&
           basePayload.bidBondAmount >= 0,
-        memberIdsValid: basePayload.memberIds.every((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
+        winningPriceValid:
+          typeof basePayload.winningPrice === 'number' &&
+          Number.isFinite(basePayload.winningPrice) &&
+          basePayload.winningPrice >= 0,
+        optionalStringsNonNull:
+          typeof basePayload.winnerCompany === 'string' &&
+          typeof basePayload.winningCurrency === 'string' &&
+          typeof basePayload.lossReason === 'string' &&
+          typeof basePayload.lossDetail === 'string' &&
+          typeof basePayload.resultDate === 'string',
+        memberIdsValid:
+          Array.isArray(basePayload.memberIds) &&
+          basePayload.memberIds.length > 0 &&
+          basePayload.memberIds.every(
+            (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+          ),
       };
       console.error('[CreateTender][RuleDiagnostic]', {
         ...ruleDiag,

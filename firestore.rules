@@ -429,7 +429,10 @@ service cloud.firestore {
     function isValidMemberIdsList(list) {
       return list is list
         && list.size() <= 50
-        && (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 128));
+        && (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 128))
+        && (list.size() <= 1 || (list[1] is string && list[1].size() >= 1 && list[1].size() <= 128))
+        && (list.size() <= 2 || (list[2] is string && list[2].size() >= 1 && list[2].size() <= 128))
+        && (list.size() <= 3 || (list[3] is string && list[3].size() >= 1 && list[3].size() <= 128));
     }
 
     function isValidMemberIds(data) {
@@ -441,6 +444,9 @@ service cloud.firestore {
         data.managerUids is list
         && data.managerUids.size() <= 50
         && (data.managerUids.size() == 0 || (data.managerUids[0] is string && data.managerUids[0].size() >= 1 && data.managerUids[0].size() <= 128))
+        && (data.managerUids.size() <= 1 || (data.managerUids[1] is string && data.managerUids[1].size() >= 1 && data.managerUids[1].size() <= 128))
+        && (data.managerUids.size() <= 2 || (data.managerUids[2] is string && data.managerUids[2].size() >= 1 && data.managerUids[2].size() <= 128))
+        && (data.managerUids.size() <= 3 || (data.managerUids[3] is string && data.managerUids[3].size() >= 1 && data.managerUids[3].size() <= 128))
       );
     }
 

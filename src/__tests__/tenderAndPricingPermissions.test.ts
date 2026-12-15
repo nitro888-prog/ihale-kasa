@@ -241,7 +241,42 @@ function isValidTenderBaseRule(
     return false;
   if (typeof data.notes !== 'string' || data.notes.length > 2000) return false;
   if (!isValidChecklistRule(data.checklist)) return false;
+  if ('winnerCompany' in data && (typeof data.winnerCompany !== 'string' || data.winnerCompany.length > 160))
+    return false;
+  if (
+    'winningPrice' in data &&
+    (typeof data.winningPrice !== 'number' || !Number.isFinite(data.winningPrice) || data.winningPrice < 0)
+  )
+    return false;
+  if (
+    'winningCurrency' in data &&
+    (typeof data.winningCurrency !== 'string' || !['', 'TRY', 'USD', 'EUR'].includes(data.winningCurrency))
+  )
+    return false;
+  if (
+    'lossReason' in data &&
+    (typeof data.lossReason !== 'string' ||
+      ![
+        '',
+        'fiyat_yuksekligi',
+        'teknik_yetersizlik',
+        'evrak_teminat_eksikligi',
+        'asiri_dusuk',
+        'sure_teslimat',
+        'diger',
+      ].includes(data.lossReason))
+  )
+    return false;
+  if ('lossDetail' in data && (typeof data.lossDetail !== 'string' || data.lossDetail.length > 1000))
+    return false;
   if ('resultDate' in data && !isValidOptionalDateRule(data.resultDate)) return false;
+  if ('memberIds' in data) {
+    if (!Array.isArray(data.memberIds) || data.memberIds.length > 50) return false;
+    for (let i = 0; i < Math.min(4, data.memberIds.length); i++) {
+      const m = data.memberIds[i];
+      if (typeof m !== 'string' || m.length < 1 || m.length > 128) return false;
+    }
+  }
   return true;
 }
 
@@ -846,5 +881,103 @@ describe('Firestore rules parity & tender/pricing permissions', () => {
       },
     };
     expect(evaluateTenderCreateRule(deniedCtx, 'ih_57c12af09d1f4509', tenderPayload)).toBe(false);
+  });
+
+  it('coerces string/null numeric & optional fields, cleans memberIds, and enforces multi-index isValidMemberIdsList in rules', () => {
+    expect(RULES_TEXT).toContain(
+      '(list.size() <= 1 || (list[1] is string && list[1].size() >= 1 && list[1].size() <= 128))'
+    );
+    expect(RULES_TEXT).toContain(
+      '(list.size() <= 3 || (list[3] is string && list[3].size() >= 1 && list[3].size() <= 128))'
+    );
+
+    const dirtyInput = {
+      ...SAMPLE_TENDER_INPUT,
+      estimatedAmount: '1000' as unknown as number,
+      bidBondAmount: '250,5' as unknown as number,
+      winningPrice: null as unknown as number,
+      winnerCompany: null as unknown as string,
+      winningCurrency: null as unknown as TenderInput['winningCurrency'],
+      lossReason: undefined,
+      lossDetail: null as unknown as string,
+      resultDate: null as unknown as string,
+    };
+
+    const payload = buildCreateTenderPayload({
+      workspaceOwnerId: adminUid,
+      currentUid: '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1',
+      input: dirtyInput,
+      memberIds: [
+        adminUid,
+        '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1',
+        null as unknown as string,
+        '',
+        '  usr_valid_3  ',
+        'bad/id',
+        123 as unknown as string,
+        'usr_valid_4',
+      ],
+      actor: {
+        uid: '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1',
+        email: 'ncakicier.nc@gmail.com',
+        displayName: 'İhale Sorumlusu',
+      },
+    });
+
+    expect(typeof payload.estimatedAmount).toBe('number');
+    expect(payload.estimatedAmount).toBe(1000);
+    expect(typeof payload.bidBondAmount).toBe('number');
+    expect(payload.bidBondAmount).toBe(250.5);
+    expect(typeof payload.winningPrice).toBe('number');
+    expect(payload.winningPrice).toBe(0);
+    expect(payload.winnerCompany).toBe('');
+    expect(payload.winningCurrency).toBe('');
+    expect(payload.lossReason).toBe('');
+    expect(payload.lossDetail).toBe('');
+    expect(payload.resultDate).toBe('');
+    expect(payload.memberIds).toEqual([
+      adminUid,
+      '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1',
+      'usr_valid_3',
+      'usr_valid_4',
+    ]);
+    expect('createdAt' in payload).toBe(false);
+    expect('updatedAt' in payload).toBe(false);
+
+    const ctx: RuleSimContext = {
+      auth: {
+        uid: '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1',
+        token: { email: 'ncakicier.nc@gmail.com', email_verified: true },
+      },
+      usersByUid: {
+        '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1': {
+          role: 'ihale_sorumlusu',
+          status: 'active',
+          workspaceOwnerId: adminUid,
+          permissions: { canCreateTender: true },
+        },
+      },
+      adminsByUid: {},
+      tendersById: {},
+      requestTimeMs: now,
+    };
+
+    expect(
+      evaluateTenderCreateRule(ctx, 'ih_6a37189d311748a8', {
+        ...payload,
+        createdAt: now,
+        updatedAt: now,
+      })
+    ).toBe(true);
+
+    // Invalid non-string element at memberIds[2] must fail
+    expect(
+      evaluateTenderCreateRule(ctx, 'ih_6a37189d311748a9', {
+        ...payload,
+        memberIds: [adminUid, '5Dt5Jclt7tZ4cKq1t7YPoGECMMt1', null, 'usr_valid_4'],
+        createdAt: now,
+        updatedAt: now,
+      })
+    ).toBe(false);
   });
 });
